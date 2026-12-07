@@ -15,6 +15,7 @@ export interface ProjectListItem {
   project_completion_date_revised?: string | null;
   validation_status?: string | null;
   created_at?: string | null;
+  scraped_at?: string | null;
 }
 
 export interface ProjectListResponse {

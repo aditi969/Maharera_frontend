@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   AreaChart,
   Area,
@@ -19,6 +19,7 @@ import { BarChart3, TrendingUp, Calendar, Layers, PieChart as PieIcon } from "lu
 
 import { PageHeader } from "../../components/layout/PageHeader";
 import { ErrorState } from "../../components/ui/ErrorState";
+import { getStatusColor } from "../../lib/status-colors";
 import {
   fetchDistricts,
   fetchStatusStats,
@@ -34,8 +35,6 @@ import {
   TrendPoint,
 } from "../../types";
 
-const PIE_COLORS = ["#2563EB", "#16A34A", "#D97706", "#7C3AED", "#0891B2", "#DC2626"];
-
 export default function AnalyticsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -46,8 +45,8 @@ export default function AnalyticsPage() {
   const [regTrend, setRegTrend] = useState<TrendPoint[]>([]);
   const [compTrend, setCompTrend] = useState<CompletionPoint[]>([]);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = useCallback(async (showLoading = true) => {
+    if (showLoading) setLoading(true);
     setError(null);
     try {
       const [dist, st, pt, reg, comp] = await Promise.all([
@@ -65,13 +64,22 @@ export default function AnalyticsPage() {
     } catch (err: any) {
       setError(err?.message || "Failed to load analytics.");
     } finally {
-      setLoading(false);
+      if (showLoading) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    void loadData();
+    const interval = window.setInterval(() => void loadData(false), 30000);
+    const refreshOnFocus = () => void loadData(false);
+    window.addEventListener("focus", refreshOnFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshOnFocus);
+    };
+  }, [loadData]);
+
+  const statusTotal = statuses.reduce((total, entry) => total + entry.count, 0);
 
   if (error) {
     return (
@@ -196,35 +204,50 @@ export default function AnalyticsPage() {
           <h2 className="text-sm font-bold text-gray-900 mb-1 flex items-center gap-2">
             <PieIcon size={16} className="text-blue-600" /> Status Breakdown
           </h2>
-          <p className="text-xs text-gray-400 mb-4">Active vs Completed ratio</p>
+          <p className="text-xs text-gray-400 mb-4">{statusTotal} classified projects across all statuses</p>
           <div className="h-56 flex flex-col items-center justify-center">
-            <ResponsiveContainer width="100%" height={150}>
-              <PieChart>
-                <Pie
-                  data={statuses}
-                  dataKey="count"
-                  nameKey="status"
-                  cx="50%"
-                  cy="50%"
-                  outerRadius={60}
-                  innerRadius={35}
-                >
-                  {statuses.map((_, i) => (
-                    <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8 }} />
-              </PieChart>
-            </ResponsiveContainer>
+            <div className="relative w-full h-[150px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={statuses}
+                    dataKey="count"
+                    nameKey="status"
+                    cx="50%"
+                    cy="50%"
+                    outerRadius={60}
+                    innerRadius={35}
+                  >
+                    {statuses.map((entry) => (
+                      <Cell key={entry.status} fill={getStatusColor(entry.status)} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    contentStyle={{ fontSize: 12, borderRadius: 8 }}
+                    formatter={(val: any, name: any) => {
+                      const count = Number(val) || 0;
+                      const percentage = statusTotal ? ((count / statusTotal) * 100).toFixed(1) : "0.0";
+                      return [`${count} projects (${percentage}%)`, name];
+                    }}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                <span className="text-base font-bold text-gray-900">{statusTotal}</span>
+                <span className="text-[10px] text-gray-500">Projects</span>
+              </div>
+            </div>
             <div className="flex flex-wrap justify-center gap-3 text-xs mt-2">
-              {statuses.map((s, i) => (
+              {statuses.map((s) => (
                 <div key={s.status} className="flex items-center gap-1.5 text-gray-600">
                   <span
                     className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: PIE_COLORS[i % PIE_COLORS.length] }}
+                    style={{ backgroundColor: getStatusColor(s.status) }}
                   />
                   <span>{s.status}</span>
-                  <span className="font-semibold text-gray-900">({s.count})</span>
+                  <span className="font-semibold text-gray-900">
+                    ({s.count} · {statusTotal ? ((s.count / statusTotal) * 100).toFixed(1) : "0.0"}%)
+                  </span>
                 </div>
               ))}
             </div>

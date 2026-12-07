@@ -176,7 +176,6 @@ export default function ScraperControlPage() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showLogs, setShowLogs] = useState(true);
   const [isMaximizedLogs, setIsMaximizedLogs] = useState(false);
-  const [autoScrollLogs, setAutoScrollLogs] = useState(true);
   const [logSearchQuery, setLogSearchQuery] = useState("");
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -210,9 +209,10 @@ export default function ScraperControlPage() {
   const [projectFilterQuery, setProjectFilterQuery] = useState("");
   const [projectStatusFilter, setProjectStatusFilter] = useState<string>("ALL");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
-  const logsEndRef = useRef<HTMLDivElement | null>(null);
+  const cancelRequestInFlight = useRef(false);
 
   const handleDownloadLogs = () => {
     if (!logs || logs.length === 0) return;
@@ -238,7 +238,8 @@ export default function ScraperControlPage() {
   const isRunning =
     activeJob?.status === "RUNNING" ||
     activeJob?.status === "STARTING" ||
-    jobs.some((j) => j.status === "RUNNING" || j.status === "STARTING");
+    activeJob?.status === "CANCELLING" ||
+    jobs.some((j) => ["RUNNING", "STARTING", "CANCELLING"].includes(j.status));
 
   const loadWebsiteHealth = useCallback(async (immediate: boolean = false) => {
     if (healthRequestInFlight.current) return;
@@ -365,13 +366,6 @@ export default function ScraperControlPage() {
     }, 2500);
     return () => clearInterval(interval);
   }, [isRunning, activeJob?.job_id]);
-
-  // Auto-scroll logs
-  useEffect(() => {
-    if (showLogs && autoScrollLogs) {
-      logsEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [logs, showLogs, autoScrollLogs]);
 
   // WebSocket live connection
   useEffect(() => {
@@ -592,12 +586,33 @@ export default function ScraperControlPage() {
   };
 
   const handleCancelJob = async () => {
-    if (!activeJob) return;
+    if (!activeJob || cancelRequestInFlight.current) return;
+    const jobId = activeJob.job_id;
+    cancelRequestInFlight.current = true;
+    setCancellingJobId(jobId);
+    setError(null);
     try {
-      await cancelScrapeJob(activeJob.job_id);
-      await loadJobs(activeJob.job_id);
+      await cancelScrapeJob(jobId);
     } catch (err: any) {
-      setError("Failed to cancel job: " + (err?.message || ""));
+      let message = "Failed to cancel job: " + (err?.message || "");
+      try {
+        await loadJobs(jobId);
+      } catch (refreshError: any) {
+        message += "; failed to refresh job state: " + (refreshError?.message || "");
+      }
+      setError(message);
+      cancelRequestInFlight.current = false;
+      setCancellingJobId(null);
+      return;
+    }
+
+    try {
+      await loadJobs(jobId);
+    } catch (err: any) {
+      setError("Cancellation was requested, but the latest job state could not be refreshed: " + (err?.message || ""));
+    } finally {
+      cancelRequestInFlight.current = false;
+      setCancellingJobId(null);
     }
   };
 
@@ -1159,6 +1174,7 @@ export default function ScraperControlPage() {
                         >
                           <option value="1">1 Worker</option>
                           <option value="2">2 Workers</option>
+                          <option value="3">3 Workers</option>
                           <option value="4">4 Workers</option>
                         </select>
                       </div>
@@ -1348,7 +1364,7 @@ export default function ScraperControlPage() {
                     variant={
                       activeJob.status === "COMPLETED"
                         ? "success"
-                        : activeJob.status === "RUNNING" || activeJob.status === "STARTING"
+                        : activeJob.status === "RUNNING" || activeJob.status === "STARTING" || activeJob.status === "CANCELLING"
                         ? "primary"
                         : activeJob.status === "CANCELLED"
                         ? "neutral"
@@ -1363,10 +1379,11 @@ export default function ScraperControlPage() {
                   {(activeJob.status === "RUNNING" || activeJob.status === "STARTING") && (
                     <button
                       onClick={handleCancelJob}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 transition"
+                      disabled={cancellingJobId === activeJob.job_id}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 transition disabled:opacity-50 disabled:cursor-not-allowed"
                       title="Cancel running scrape job"
                     >
-                      <Square size={11} /> Cancel
+                      <Square size={11} /> {cancellingJobId === activeJob.job_id ? "Requesting stop..." : "Cancel"}
                     </button>
                   )}
                   {(activeJob.status === "COMPLETED_WITH_ERRORS" || activeJob.status === "FAILED") && (
@@ -1417,7 +1434,7 @@ export default function ScraperControlPage() {
                     <span className="font-mono text-gray-600 block break-words">
                       {activeJob.completed_at
                         ? formatIstTimestamp(activeJob.completed_at)
-                        : activeJob.status === "STARTING" || activeJob.status === "RUNNING"
+                        : activeJob.status === "STARTING" || activeJob.status === "RUNNING" || activeJob.status === "CANCELLING"
                         ? "Not yet completed"
                         : "—"}
                     </span>
@@ -1428,7 +1445,7 @@ export default function ScraperControlPage() {
                 <div className="space-y-1.5">
                   <div className="flex justify-between items-center text-xs">
                     <span className="font-medium text-gray-700 flex items-center gap-1.5">
-                      {activeJob.status === "RUNNING" || activeJob.status === "STARTING" ? (
+                      {activeJob.status === "RUNNING" || activeJob.status === "STARTING" || activeJob.status === "CANCELLING" ? (
                         <RefreshCw size={12} className="animate-spin text-blue-600" />
                       ) : activeJob.status === "COMPLETED" ? (
                         <CheckCircle2 size={12} className="text-emerald-600" />
@@ -1436,7 +1453,9 @@ export default function ScraperControlPage() {
                         <Clock size={12} className="text-gray-400" />
                       )}
                       <span>
-                        {activeJob.status === "RUNNING" || activeJob.status === "STARTING"
+                        {activeJob.status === "CANCELLING"
+                          ? "Stopping scraper..."
+                          : activeJob.status === "RUNNING" || activeJob.status === "STARTING"
                           ? `Processing Page ${summary.current_page || activeJob.current_page || activeJob.start_page}...`
                           : activeJob.status === "COMPLETED"
                           ? "Extraction completed successfully."
@@ -1801,22 +1820,6 @@ export default function ScraperControlPage() {
                             />
                           </div>
 
-                          {/* Auto-scroll toggle */}
-                          <button
-                            onClick={() => setAutoScrollLogs(!autoScrollLogs)}
-                            className={`px-2 py-1 text-[11px] font-medium rounded border transition flex items-center gap-1 cursor-pointer ${
-                              autoScrollLogs
-                                ? "bg-blue-50 text-blue-700 border-blue-200"
-                                : "bg-white text-gray-500 border-gray-200 hover:bg-gray-50"
-                            }`}
-                            title={autoScrollLogs ? "Auto-scroll ON (click to pause)" : "Auto-scroll PAUSED (click to resume)"}
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full ${autoScrollLogs ? "bg-blue-600 animate-pulse" : "bg-gray-400"}`}
-                            />
-                            <span>Auto-scroll</span>
-                          </button>
-
                           {/* Clear Logs */}
                           <button
                             onClick={handleClearLogs}
@@ -1929,7 +1932,6 @@ export default function ScraperControlPage() {
                               );
                             })
                         )}
-                        <div ref={logsEndRef} />
                       </div>
                     </div>
                   )}
@@ -2045,7 +2047,7 @@ export default function ScraperControlPage() {
                           variant={
                             job.status === "COMPLETED"
                               ? "success"
-                              : job.status === "RUNNING" || job.status === "STARTING"
+                              : job.status === "RUNNING" || job.status === "STARTING" || job.status === "CANCELLING"
                               ? "primary"
                               : job.status === "CANCELLED"
                               ? "neutral"
@@ -2119,7 +2121,7 @@ export default function ScraperControlPage() {
                             <Download size={11} />
                             <span>CSV</span>
                           </a>
-                          {job.status !== "RUNNING" && job.status !== "STARTING" && (
+                          {job.status !== "RUNNING" && job.status !== "STARTING" && job.status !== "CANCELLING" && (
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
