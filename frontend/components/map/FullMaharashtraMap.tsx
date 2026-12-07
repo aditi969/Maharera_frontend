@@ -1,16 +1,23 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useMemo } from "react";
 import Link from "next/link";
-import { MapContainer, TileLayer, Marker, Popup } from "react-leaflet";
+import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 import L from "leaflet";
 import { MapProject } from "../../types";
+import {
+  DistrictPosition,
+  getDistrictPosition,
+  normalizeDistrictName,
+} from "../../lib/maharashtraDistricts";
 
 const createStatusIcon = (status: string | null | undefined) => {
   const s = (status || "").toLowerCase();
-  let color = "#2563EB"; // Blue (Active / Ongoing)
-  if (s.includes("completed")) {
+  let color = "#2563EB";
+  if (s === "mixed") {
+    color = "#6B7280";
+  } else if (s.includes("completed")) {
     color = "#16A34A"; // Green (Completed)
   } else if (s.includes("lapsed")) {
     color = "#D97706"; // Amber (Lapsed)
@@ -38,47 +45,105 @@ interface FullMaharashtraMapProps {
   projects: MapProject[];
 }
 
+interface DistrictMapGroup {
+  key: string;
+  district: string;
+  position: DistrictPosition;
+  projects: MapProject[];
+}
+
+function FitDistrictBounds({ groups }: { groups: DistrictMapGroup[] }) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (groups.length === 1) {
+      map.setView(groups[0].position, 9);
+    } else if (groups.length > 1) {
+      map.fitBounds(
+        L.latLngBounds(groups.map((group) => group.position)),
+        { padding: [28, 28], maxZoom: 8 }
+      );
+    }
+  }, [groups, map]);
+
+  return null;
+}
+
+function getGroupStatus(projects: MapProject[]): string {
+  if (!projects.length) return "";
+  const category = (value?: string | null) => {
+    const status = (value || "").toLowerCase();
+    if (status.includes("completed")) return "completed";
+    if (status.includes("lapsed")) return "lapsed";
+    if (status.includes("de-registered") || status.includes("revoked")) return "revoked";
+    return "active";
+  };
+  const categories = new Set(projects.map((project) => category(project.project_status)));
+  return categories.size === 1 ? projects[0].project_status || "" : "mixed";
+}
+
 export default function FullMaharashtraMap({ projects }: FullMaharashtraMapProps) {
-  // Center roughly around Maharashtra (19.0760 N, 73.8777 E)
-  const defaultCenter: [number, number] = [18.98, 73.12];
+  const districtGroups = useMemo(() => {
+    const groups = new Map<string, DistrictMapGroup>();
+    projects.forEach((project) => {
+      const position = getDistrictPosition(project.district);
+      const key = normalizeDistrictName(project.district);
+      if (!position || !key) return;
+
+      const group = groups.get(key);
+      if (group) {
+        group.projects.push(project);
+      } else {
+        groups.set(key, {
+          key,
+          district: project.district?.trim() || "Unknown district",
+          position,
+          projects: [project],
+        });
+      }
+    });
+    return Array.from(groups.values());
+  }, [projects]);
 
   return (
     <MapContainer
-      center={defaultCenter}
-      zoom={10}
+      center={[19.2, 76.2]}
+      zoom={6}
       scrollWheelZoom={true}
       style={{ height: "100%", width: "100%" }}
     >
+      <FitDistrictBounds groups={districtGroups} />
       <TileLayer
         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
         url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
       />
-      {projects.map((p) => (
+      {districtGroups.map((group) => (
         <Marker
-          key={p.rera_id}
-          position={[p.latitude, p.longitude]}
-          icon={createStatusIcon(p.project_status)}
+          key={group.key}
+          position={group.position}
+          icon={createStatusIcon(getGroupStatus(group.projects))}
         >
           <Popup>
             <div className="p-1 text-xs space-y-1">
-              <span className="font-mono text-[10px] font-bold text-blue-600 block">
-                {p.rera_id}
-              </span>
               <h4 className="font-bold text-gray-900 text-sm leading-snug">
-                {p.project_name || "Unnamed"}
+                {group.district} District
               </h4>
-              <div className="flex items-center gap-1.5 text-gray-500 text-[11px]">
-                <span>{p.district || "Maharashtra"}</span>
-                <span>•</span>
-                <span className="font-medium text-gray-800">{p.project_status || "Unknown"}</span>
-              </div>
-              <div className="pt-2">
-                <Link
-                  href={`/projects/${p.rera_id}`}
-                  className="inline-block text-[11px] font-semibold text-white bg-blue-600 hover:bg-blue-700 px-2.5 py-1 rounded transition"
-                >
-                  View Complete Profile &rarr;
-                </Link>
+              <p className="text-gray-500 text-[11px]">
+                {group.projects.length} matching project{group.projects.length === 1 ? "" : "s"}
+              </p>
+              <div className="max-h-48 overflow-y-auto pt-1 space-y-1">
+                {group.projects.map((project) => (
+                  <Link
+                    key={project.rera_id}
+                    href={`/projects/${project.rera_id}`}
+                    className="block text-[11px] text-blue-700 hover:text-blue-900 hover:underline"
+                  >
+                    {project.project_name || project.rera_id}
+                    <span className="ml-1 text-gray-400">
+                      ({project.project_status || "Unknown"})
+                    </span>
+                  </Link>
+                ))}
               </div>
             </div>
           </Popup>

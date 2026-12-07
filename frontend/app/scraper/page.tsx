@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Play,
   Square,
@@ -34,6 +34,9 @@ import {
   Copy,
   Check,
   ExternalLink,
+  Globe2,
+  Bell,
+  ShieldAlert,
 } from "lucide-react";
 
 import { PageHeader } from "../../components/layout/PageHeader";
@@ -50,6 +53,8 @@ import {
   fetchJobScrapedData,
   fetchJobCsvContent,
   fetchProject,
+  fetchWebsiteHealth,
+  checkWebsiteStatusNow,
 } from "../../lib/api";
 import {
   ScrapeJobItem,
@@ -59,6 +64,7 @@ import {
   StartScrapeRequest,
   ScrapedProjectItem,
   JobScrapedDataResponse,
+  WebsiteHealthData,
 } from "../../types";
 
 // Official 36 Maharashtra Districts & Codes
@@ -102,12 +108,38 @@ const MAHARASHTRA_DISTRICTS = [
   { name: "Yavatmal", code: "510" },
 ];
 
+function formatIstTimestamp(value?: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  const formatted = new Intl.DateTimeFormat("en-IN", {
+    dateStyle: "medium",
+    timeStyle: "medium",
+    timeZone: "Asia/Kolkata",
+  }).format(date);
+  return `${formatted} IST`;
+}
+
+function getScrapeStatusLabel(status?: string): string {
+  if (status === "STARTING" || status === "RUNNING") return "In Progress";
+  if (status === "COMPLETED") return "Completed";
+  if (status === "COMPLETED_WITH_ERRORS") return "Completed with errors";
+  if (status === "FAILED") return "Failed";
+  if (status === "CANCELLED") return "Cancelled";
+  if (status === "CANCELLING") return "Stopping";
+  return status || "Unknown";
+}
+
 export default function ScraperControlPage() {
   const [jobs, setJobs] = useState<ScrapeJobItem[]>([]);
   const [activeJob, setActiveJob] = useState<ScrapeJobItem | null>(null);
   const [logs, setLogs] = useState<ScrapeLogItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [websiteHealth, setWebsiteHealth] = useState<WebsiteHealthData | null>(null);
+  const [websiteHealthError, setWebsiteHealthError] = useState<string | null>(null);
+  const [checkingWebsite, setCheckingWebsite] = useState(false);
+  const healthRequestInFlight = useRef(false);
 
   // MahaRERA Search Filter State (mirrors official portal)
   const [projectType, setProjectType] = useState<"Registered Projects" | "Revoked Projects">("Registered Projects");
@@ -208,6 +240,24 @@ export default function ScraperControlPage() {
     activeJob?.status === "STARTING" ||
     jobs.some((j) => j.status === "RUNNING" || j.status === "STARTING");
 
+  const loadWebsiteHealth = useCallback(async (immediate: boolean = false) => {
+    if (healthRequestInFlight.current) return;
+    healthRequestInFlight.current = true;
+    if (immediate) setCheckingWebsite(true);
+    try {
+      const data = immediate
+        ? await checkWebsiteStatusNow()
+        : await fetchWebsiteHealth(30);
+      setWebsiteHealth(data);
+      setWebsiteHealthError(null);
+    } catch (healthErr: any) {
+      setWebsiteHealthError(healthErr?.message || "Could not retrieve MahaRERA website health.");
+    } finally {
+      healthRequestInFlight.current = false;
+      if (immediate) setCheckingWebsite(false);
+    }
+  }, []);
+
   const [clearingHistory, setClearingHistory] = useState(false);
 
   const loadJobs = async (selectedJobId?: string) => {
@@ -219,13 +269,7 @@ export default function ScraperControlPage() {
       if (data.length > 0) {
         const targetId = selectedJobId || activeJob?.job_id || data[0].job_id;
         const target = data.find((j) => j.job_id === targetId) || data[0];
-        setActiveJob((prev) => {
-          if (!prev) return target;
-          return {
-            ...target,
-            projects_extracted: Math.max(target.projects_extracted || 0, prev.projects_extracted || 0),
-          };
-        });
+        setActiveJob(target);
         loadLogs(target.job_id);
         loadJobProjects(target.job_id);
       } else {
@@ -297,6 +341,20 @@ export default function ScraperControlPage() {
     loadJobs();
   }, []);
 
+  useEffect(() => {
+    setLiveScrapedProjects([]);
+    setJobProjectsData(null);
+  }, [activeJob?.job_id]);
+
+  useEffect(() => {
+    void loadWebsiteHealth();
+    const interval = setInterval(
+      () => void loadWebsiteHealth(),
+      isRunning ? 30000 : 60000
+    );
+    return () => clearInterval(interval);
+  }, [isRunning, loadWebsiteHealth]);
+
   // Periodic status poll when job is running
   useEffect(() => {
     if (!isRunning) return;
@@ -348,17 +406,24 @@ export default function ScraperControlPage() {
               },
             ]);
           } else if (payload.type === "project_scraped" && payload.project) {
-            // Live real-time stream of newly extracted project
-            setLiveScrapedProjects((prev) => {
-              const cleanId = payload.project.rera_id;
-              if (prev.some((p) => p.rera_id === cleanId)) return prev;
-              return [payload.project, ...prev];
-            });
+            const cleanId = String(payload.project.rera_id || "").trim().toUpperCase();
+            if (cleanId) {
+              const project = { ...payload.project, rera_id: cleanId } as ScrapedProjectItem;
+              setLiveScrapedProjects((prev) => {
+                return [
+                  project,
+                  ...prev.filter((p) => p.rera_id.trim().toUpperCase() !== cleanId),
+                ];
+              });
+            }
+            const extractedCount = Number(payload.projects_extracted);
             setActiveJob((prev) =>
               prev
                 ? {
                     ...prev,
-                    projects_extracted: (prev.projects_extracted || 0) + 1,
+                    projects_extracted: Number.isFinite(extractedCount)
+                      ? Math.max(prev.projects_extracted || 0, extractedCount)
+                      : prev.projects_extracted || 0,
                   }
                 : null
             );
@@ -371,11 +436,12 @@ export default function ScraperControlPage() {
                     summary_json: payload.summary,
                     projects_found: payload.summary.total_discovered || prev.projects_found,
                     projects_extracted: Math.max(
-                      payload.summary.successfully_scraped || payload.summary.successful_scraped || 0,
-                      payload.summary.total_saved_or_updated || 0,
-                      payload.summary.project_records?.length || 0,
-                      prev.projects_extracted || 0
+                      prev.projects_extracted || 0,
+                      payload.summary.successfully_scraped ??
+                        payload.summary.successful_scraped ??
+                        0
                     ),
+                    projects_failed: payload.summary.failed_projects ?? prev.projects_failed,
                   }
                 : null
             );
@@ -529,7 +595,6 @@ export default function ScraperControlPage() {
     if (!activeJob) return;
     try {
       await cancelScrapeJob(activeJob.job_id);
-      setActiveJob((prev) => (prev ? { ...prev, status: "CANCELLED" } : null));
       await loadJobs(activeJob.job_id);
     } catch (err: any) {
       setError("Failed to cancel job: " + (err?.message || ""));
@@ -550,15 +615,19 @@ export default function ScraperControlPage() {
   // Compute progress percentage
   const calculateProgress = () => {
     if (!activeJob) return 0;
-    if (activeJob.status === "COMPLETED") return 100;
-    if (activeJob.end_page && activeJob.end_page >= activeJob.start_page) {
-      const totalPages = Math.max(1, activeJob.end_page - activeJob.start_page + 1);
-      const cur = (activeJob.current_page || activeJob.start_page) - activeJob.start_page + 1;
-      const pct = Math.round((cur / totalPages) * 100);
-      return Math.min(Math.max(pct, 5), 95);
-    }
-    // When in All Pages mode without fixed upper bound
-    return 60;
+    if (["COMPLETED", "COMPLETED_WITH_ERRORS"].includes(activeJob.status)) return 100;
+    const summary = activeJob.summary_json || {};
+    const processedPages =
+      summary.pages_processed ??
+      (summary.successful_pages_count || 0) + (summary.failed_pages_count || 0);
+    const totalPages =
+      summary.total_pages_target ||
+      summary.detected_total_pages ||
+      (activeJob.end_page && activeJob.end_page >= activeJob.start_page
+        ? activeJob.end_page - activeJob.start_page + 1
+        : 0);
+    if (!totalPages) return 0;
+    return Math.min(100, Math.round((processedPages / totalPages) * 100));
   };
 
   // Extract smart summary counters from activeJob
@@ -568,7 +637,7 @@ export default function ScraperControlPage() {
   const existingChecked = summary.existing_checked ?? 0;
   const unchangedSkipped = summary.unchanged_skipped ?? 0;
   const updatedRescrapped = summary.updated_rescrapped ?? summary.updated_rescraped ?? 0;
-  const successfulScraped = summary.successful_scraped ?? summary.successfully_scraped ?? activeJob?.projects_extracted ?? 0;
+  const successfulScraped = activeJob?.projects_extracted ?? summary.successfully_scraped ?? summary.successful_scraped ?? 0;
   const failedProjects = summary.failed_projects ?? activeJob?.projects_failed ?? 0;
   const totalSavedOrUpdated = summary.total_saved_or_updated ?? (newProjects + updatedRescrapped);
   const projectDetailsMap = summary.project_details || {};
@@ -590,13 +659,15 @@ export default function ScraperControlPage() {
     // 2. Projects from summary_json checkpoint (records/details)
     const summaryRecords: any[] = summary.project_records || (summary.project_details ? Object.values(summary.project_details) : []);
     for (const sr of summaryRecords) {
+      const sourceStatus = String(sr.status || "").toUpperCase();
+      if (sourceStatus !== "UNCHANGED_SKIPPED" && sourceStatus !== "FAILED") continue;
       const rid = (sr.rera_id || "").trim().toUpperCase();
       if (rid) {
         const existing = map.get(rid);
         map.set(rid, {
           rera_id: rid,
-          project_name: sr.project_name || existing?.project_name || "Unknown Project",
-          project_status: sr.status || existing?.project_status || "Active",
+          project_name: sr.project_name || existing?.project_name || null,
+          project_status: existing?.project_status || null,
           district: sr.district || existing?.district || activeJob?.district_name,
           website_last_modified: sr.website_last_modified || existing?.website_last_modified,
           stored_last_modified: sr.existing_last_modified || sr.stored_last_modified || existing?.stored_last_modified,
@@ -661,24 +732,12 @@ export default function ScraperControlPage() {
 
   // Dynamic KPIs that stay accurately synchronized in real time with both summary_json and live table
   const kpiDiscovered = Math.max(totalDiscovered, displayProjects.length);
-  const liveScrapedCount = useMemo(() => {
-    return displayProjects.filter(
-      (p) =>
-        p.action === "SCRAPED_OK" ||
-        p.action === "Scraped & Committed" ||
-        p.decision_status === "NEW" ||
-        p.decision_status === "UPDATED" ||
-        p.decision_status === "UPDATED_RESCRAPED" ||
-        p.decision_status === "UPDATED_RESCRAPPED" ||
-        p.decision_status === "SCRAPED_OK"
-    ).length;
-  }, [displayProjects]);
   const liveSkippedCount = useMemo(() => {
     return displayProjects.filter(
       (p) => p.action === "Skip" || p.decision_status === "UNCHANGED_SKIPPED"
     ).length;
   }, [displayProjects]);
-  const kpiScrapedOk = Math.max(successfulScraped, liveScrapedCount);
+  const kpiScrapedOk = successfulScraped;
   const kpiSkipped = Math.max(unchangedSkipped, liveSkippedCount);
   const kpiSavedOrUpdated = Math.max(totalSavedOrUpdated, kpiScrapedOk);
   const kpiExistingChecked = Math.max(existingChecked, kpiSkipped + (updatedRescrapped || 0));
@@ -686,6 +745,24 @@ export default function ScraperControlPage() {
     newProjects,
     kpiScrapedOk > updatedRescrapped ? kpiScrapedOk - updatedRescrapped : kpiScrapedOk
   );
+  const websiteStatus = websiteHealth?.current?.status || "UNKNOWN";
+  const websiteStatusStyle =
+    websiteStatus === "WORKING"
+      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+      : websiteStatus === "BLOCKED"
+      ? "bg-orange-50 text-orange-700 border-orange-200"
+      : websiteStatus === "NOT_WORKING"
+      ? "bg-red-50 text-red-700 border-red-200"
+      : "bg-gray-50 text-gray-600 border-gray-200";
+  const websiteStatusDot =
+    websiteStatus === "WORKING"
+      ? "bg-emerald-500"
+      : websiteStatus === "BLOCKED"
+      ? "bg-orange-500"
+      : websiteStatus === "NOT_WORKING"
+      ? "bg-red-500"
+      : "bg-gray-400";
+  const healthNotifications = websiteHealth?.notifications.slice(0, 4) || [];
 
   const handleInspectByReraId = async (reraId: string) => {
     const cleanId = reraId.trim().toUpperCase();
@@ -755,13 +832,13 @@ export default function ScraperControlPage() {
       )}
 
       {/* Grid: Left Column (Filters & Start Scrape) & Right Column (Telemetry & Results) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 overflow-x-hidden lg:items-stretch">
         {/* ======================================================== */}
         {/* LEFT COLUMN: MAHARERA SEARCH FILTERS (5 Columns)        */}
         {/* ======================================================== */}
-        <div className="lg:col-span-5 bg-white rounded-xl border border-gray-200 p-5 shadow-xs flex flex-col justify-between">
+        <div className="scraper-panel-scroll lg:col-span-5 bg-white rounded-xl border border-gray-200 p-5 shadow-xs flex flex-col justify-between min-h-0 overflow-x-hidden lg:h-[calc(100vh-13rem)] lg:min-h-[360px] lg:overflow-y-auto overscroll-contain">
           <div>
-            <div className="flex items-center justify-between pb-3 mb-4 border-b border-gray-100">
+            <div className="sticky top-0 z-10 flex items-center justify-between pb-3 mb-4 border-b border-gray-100 bg-white">
               <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
                 <Filter size={16} className="text-blue-600" /> Search MahaRERA Projects
               </h2>
@@ -1082,6 +1159,7 @@ export default function ScraperControlPage() {
                         >
                           <option value="1">1 Worker</option>
                           <option value="2">2 Workers</option>
+                          <option value="4">4 Workers</option>
                         </select>
                       </div>
                       <label className="flex items-center gap-2 cursor-pointer pt-3">
@@ -1149,10 +1227,112 @@ export default function ScraperControlPage() {
         {/* ======================================================== */}
         {/* RIGHT COLUMN: REAL-TIME TELEMETRY & RESULTS (7 Columns)  */}
         {/* ======================================================== */}
-        <div className="lg:col-span-7 space-y-6">
+        <div className="scraper-panel-scroll lg:col-span-7 space-y-6 min-h-0 overflow-x-hidden lg:h-[calc(100vh-13rem)] lg:min-h-[360px] lg:overflow-y-auto overscroll-contain">
+          {/* Website Health & Availability Monitoring */}
+          <section className="bg-white rounded-xl border border-gray-200 p-5 shadow-xs">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 mb-3 border-b border-gray-100">
+              <div>
+                <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                  <Globe2 size={16} className="text-blue-600" />
+                  Website Health & Availability Monitoring
+                </h2>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Live checks of the MahaRERA portal and required search page
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadWebsiteHealth(true)}
+                disabled={checkingWebsite}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition disabled:opacity-50"
+              >
+                <RefreshCw size={12} className={checkingWebsite ? "animate-spin" : ""} />
+                {checkingWebsite ? "Checking..." : "Check Website Status"}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full border text-xs font-bold ${websiteStatusStyle}`}>
+                <span className={`w-2 h-2 rounded-full ${websiteStatusDot} ${websiteStatus === "UNKNOWN" ? "animate-pulse" : ""}`} />
+                {websiteStatus === "UNKNOWN"
+                  ? "Checking"
+                  : websiteStatus === "WORKING"
+                  ? "Working"
+                  : websiteStatus === "BLOCKED"
+                  ? "Blocked"
+                  : "Not Working"}
+              </span>
+              <span className="text-[11px] text-gray-500">
+                Last checked: {formatIstTimestamp(websiteHealth?.current?.checked_at)}
+              </span>
+            </div>
+
+            {websiteHealth?.current?.status === "WORKING" ? (
+              <p className="mt-2 text-xs text-emerald-700">
+                {websiteHealth.current.reason || "MahaRERA and the required search page are accessible."}
+                <span className="block text-[11px] text-gray-500 mt-1">
+                  Latest successful check: {formatIstTimestamp(websiteHealth.last_working_at)}
+                </span>
+              </p>
+            ) : websiteHealth?.current ? (
+              <p className={`mt-2 text-xs ${websiteStatus === "BLOCKED" ? "text-orange-800" : "text-red-700"}`}>
+                {websiteHealth.current.reason || "No additional issue details were returned."}
+                {websiteHealth.current.http_status_code && (
+                  <span className="ml-1 font-mono">(HTTP {websiteHealth.current.http_status_code})</span>
+                )}
+              </p>
+            ) : (
+              <p className="mt-2 text-xs text-gray-500">
+                {websiteHealthError || "Waiting for the first live health check."}
+              </p>
+            )}
+            {websiteHealthError && websiteHealth?.current && (
+              <p className="mt-2 text-[11px] text-red-600">Refresh error: {websiteHealthError}</p>
+            )}
+
+            <div className="mt-4 pt-3 border-t border-gray-100">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-[11px] font-bold text-gray-600 uppercase tracking-wider flex items-center gap-1.5">
+                  {websiteStatus === "BLOCKED" ? (
+                    <ShieldAlert size={13} className="text-orange-600" />
+                  ) : (
+                    <Bell size={13} className="text-gray-500" />
+                  )}
+                  Website notifications
+                </h3>
+                {(websiteHealth?.unread_notifications || 0) > 0 && (
+                  <span className="text-[10px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-full px-2 py-0.5">
+                    {websiteHealth?.unread_notifications} unread
+                  </span>
+                )}
+              </div>
+              {healthNotifications.length ? (
+                <div className="space-y-2">
+                  {healthNotifications.map((notification) => (
+                    <div
+                      key={notification.id}
+                      className={`rounded-lg border p-2.5 ${notification.is_read ? "bg-gray-50 border-gray-200" : "bg-blue-50/60 border-blue-200"}`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="text-xs font-semibold text-gray-800">{notification.title}</span>
+                        <span className={`text-[9px] uppercase font-bold tracking-wide ${notification.severity === "HIGH" ? "text-orange-700" : notification.severity === "CRITICAL" ? "text-red-700" : notification.severity === "RECOVERY" ? "text-emerald-700" : "text-gray-500"}`}>
+                          {notification.severity}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-600 mt-0.5 break-words">{notification.message}</p>
+                      <p className="text-[10px] text-gray-400 mt-1">{formatIstTimestamp(notification.created_at)}</p>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-gray-400">No website incidents or recovery notifications recorded.</p>
+              )}
+            </div>
+          </section>
+
           {/* Section B1: Active Job Status & Summary KPIs */}
           <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-xs">
-            <div className="flex items-center justify-between pb-3 mb-4 border-b border-gray-100">
+            <div className="sticky top-0 z-10 -mx-5 -mt-5 flex items-center justify-between gap-3 bg-white px-5 pt-5 pb-3 mb-4 border-b border-gray-100">
               <div>
                 <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
                   <Activity size={16} className="text-emerald-600" /> Active Job Status & Summary
@@ -1177,7 +1357,7 @@ export default function ScraperControlPage() {
                         : "danger"
                     }
                   >
-                    {activeJob.status}
+                    {getScrapeStatusLabel(activeJob.status)}
                   </Badge>
 
                   {(activeJob.status === "RUNNING" || activeJob.status === "STARTING") && (
@@ -1205,7 +1385,7 @@ export default function ScraperControlPage() {
             {activeJob ? (
               <div className="space-y-4">
                 {/* Job Metadata Bar */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 bg-gray-50 rounded-xl border border-gray-200/70 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2.5 p-3 bg-gray-50 rounded-xl border border-gray-200/70 text-xs">
                   <div>
                     <span className="text-[10px] uppercase font-bold text-gray-400 block">Job Identifier</span>
                     <span className="font-mono font-medium text-gray-800 truncate block">
@@ -1228,8 +1408,18 @@ export default function ScraperControlPage() {
                   </div>
                   <div>
                     <span className="text-[10px] uppercase font-bold text-gray-400 block">Started At</span>
-                    <span className="font-mono text-gray-600 block">
-                      {activeJob.started_at ? new Date(activeJob.started_at).toLocaleTimeString() : "—"}
+                    <span className="font-mono text-gray-600 block break-words">
+                      {formatIstTimestamp(activeJob.started_at)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-gray-400 block">Ended At</span>
+                    <span className="font-mono text-gray-600 block break-words">
+                      {activeJob.completed_at
+                        ? formatIstTimestamp(activeJob.completed_at)
+                        : activeJob.status === "STARTING" || activeJob.status === "RUNNING"
+                        ? "Not yet completed"
+                        : "—"}
                     </span>
                   </div>
                 </div>
@@ -1238,7 +1428,7 @@ export default function ScraperControlPage() {
                 <div className="space-y-1.5">
                   <div className="flex justify-between items-center text-xs">
                     <span className="font-medium text-gray-700 flex items-center gap-1.5">
-                      {activeJob.status === "RUNNING" ? (
+                      {activeJob.status === "RUNNING" || activeJob.status === "STARTING" ? (
                         <RefreshCw size={12} className="animate-spin text-blue-600" />
                       ) : activeJob.status === "COMPLETED" ? (
                         <CheckCircle2 size={12} className="text-emerald-600" />
@@ -1246,11 +1436,11 @@ export default function ScraperControlPage() {
                         <Clock size={12} className="text-gray-400" />
                       )}
                       <span>
-                        {activeJob.status === "RUNNING"
-                          ? `Processing Page ${activeJob.current_page || activeJob.start_page}...`
+                        {activeJob.status === "RUNNING" || activeJob.status === "STARTING"
+                          ? `Processing Page ${summary.current_page || activeJob.current_page || activeJob.start_page}...`
                           : activeJob.status === "COMPLETED"
                           ? "Extraction completed successfully."
-                          : `Job ${activeJob.status.toLowerCase()}`}
+                          : `Job ${getScrapeStatusLabel(activeJob.status).toLowerCase()}`}
                       </span>
                     </span>
                     <span className="font-mono text-gray-500">
@@ -1272,7 +1462,7 @@ export default function ScraperControlPage() {
                 </div>
 
                 {/* Error / Diagnostic Note Alert */}
-                {(activeJob.error_message || activeJob.status === "COMPLETED_WITH_ERRORS" || activeJob.status === "FAILED") && (
+                {(activeJob.error_message || activeJob.latest_warning_or_error || activeJob.status === "COMPLETED_WITH_ERRORS" || activeJob.status === "FAILED") && (
                   <div className={`flex items-start gap-2.5 p-3 rounded-xl text-xs shadow-2xs ${
                     activeJob.status === "FAILED" ? "bg-rose-50 border border-rose-200 text-rose-900" : "bg-amber-50 border border-amber-200 text-amber-900"
                   }`}>
@@ -1280,7 +1470,7 @@ export default function ScraperControlPage() {
                     <div className="w-full">
                       <span className="font-semibold block">Execution Diagnostic & Error Details:</span>
                       <p className="text-[11px] leading-relaxed mt-0.5">
-                        {activeJob.error_message || (activeJob.status === "COMPLETED_WITH_ERRORS"
+                        {activeJob.error_message || activeJob.latest_warning_or_error || (activeJob.status === "COMPLETED_WITH_ERRORS"
                           ? "Some pages or project detail pages could not be extracted during this run. See the Failed counter in the metrics grid and Diagnostic Logs below for exact reasons."
                           : "Job terminated due to an error. Check the Process Logs below for the full traceback.")}
                       </p>
@@ -1315,7 +1505,7 @@ export default function ScraperControlPage() {
                     </div>
 
                     <div className="p-2.5 bg-emerald-50/60 border border-emerald-200/70 rounded-lg">
-                      <span className="text-emerald-700 text-[10px] uppercase font-bold block">Scraped OK</span>
+                      <span className="text-emerald-700 text-[10px] uppercase font-bold block">Total Projects Extracted</span>
                       <span className="text-base font-bold text-emerald-800">{kpiScrapedOk}</span>
                     </div>
 
@@ -1333,6 +1523,25 @@ export default function ScraperControlPage() {
                       <span className="text-emerald-800 text-[10px] uppercase font-bold block">Saved / Updated</span>
                       <span className="text-base font-bold text-emerald-900">{kpiSavedOrUpdated}</span>
                     </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+                  <div className="p-2 bg-gray-50 border border-gray-200/80 rounded-lg">
+                    <span className="text-gray-500 text-[10px] uppercase font-bold block">Pages Processed</span>
+                    <span className="font-bold text-gray-800">{summary.pages_processed ?? 0}</span>
+                  </div>
+                  <div className="p-2 bg-blue-50/60 border border-blue-200/70 rounded-lg">
+                    <span className="text-blue-600 text-[10px] uppercase font-bold block">Current Page</span>
+                    <span className="font-bold text-blue-800">{summary.current_page ?? activeJob.current_page ?? "—"}</span>
+                  </div>
+                  <div className="p-2 bg-emerald-50/60 border border-emerald-200/70 rounded-lg">
+                    <span className="text-emerald-700 text-[10px] uppercase font-bold block">Successful Pages</span>
+                    <span className="font-bold text-emerald-800">{summary.successful_pages_count ?? 0}</span>
+                  </div>
+                  <div className="p-2 bg-red-50/60 border border-red-200/70 rounded-lg">
+                    <span className="text-red-600 text-[10px] uppercase font-bold block">Failed Pages</span>
+                    <span className="font-bold text-red-700">{summary.failed_pages_count ?? 0}</span>
                   </div>
                 </div>
 
@@ -1475,8 +1684,8 @@ export default function ScraperControlPage() {
                           </p>
                         </div>
                       ) : (
-                        <div className="max-h-[380px] overflow-y-auto border border-gray-200 rounded-lg overflow-hidden shadow-2xs">
-                          <table className="w-full text-left text-xs">
+                        <div className="scraper-panel-scroll max-h-[380px] overflow-x-auto overflow-y-auto border border-gray-200 rounded-lg shadow-2xs">
+                          <table className="w-full min-w-[760px] text-left text-xs">
                             <thead className="bg-gray-50 text-gray-600 uppercase font-semibold text-[10px] border-b border-gray-200 sticky top-0 z-10">
                               <tr>
                                 <th className="py-2.5 px-3">RERA ID</th>
@@ -1783,13 +1992,14 @@ export default function ScraperControlPage() {
                 <th className="py-3 px-4 text-center">Projects Extracted</th>
                 <th className="py-3 px-4 text-center">Status</th>
                 <th className="py-3 px-4">Started</th>
+                <th className="py-3 px-4">Ended</th>
                 <th className="py-3 px-4 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 font-sans">
               {jobs.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-gray-400">
+                  <td colSpan={8} className="py-8 text-center text-gray-400">
                     No scraping jobs recorded yet. Configure your search filters above and click &quot;Launch Scraping Job&quot;.
                   </td>
                 </tr>
@@ -1826,7 +2036,7 @@ export default function ScraperControlPage() {
                       </td>
                       <td className="py-3 px-4 text-center">
                         <span className="font-semibold text-emerald-600">
-                          {job.projects_extracted || job.summary_json?.successfully_scraped || job.summary_json?.project_records?.length || 0}
+                          {job.projects_extracted ?? job.summary_json?.successfully_scraped ?? job.summary_json?.successful_scraped ?? 0}
                         </span>
                         <span className="text-[10px] text-gray-500 ml-1">projects</span>
                       </td>
@@ -1844,7 +2054,7 @@ export default function ScraperControlPage() {
                               : "danger"
                           }
                         >
-                          {job.status}
+                          {getScrapeStatusLabel(job.status)}
                         </Badge>
                         {job.error_message && (
                           <div
@@ -1857,7 +2067,10 @@ export default function ScraperControlPage() {
                         )}
                       </td>
                       <td className="py-3 px-4 font-mono text-gray-500">
-                        {job.started_at ? new Date(job.started_at).toLocaleString() : "—"}
+                        {formatIstTimestamp(job.started_at)}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-gray-500">
+                        {formatIstTimestamp(job.completed_at)}
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center gap-1.5">
@@ -1894,7 +2107,7 @@ export default function ScraperControlPage() {
                           >
                             <Database size={11} />
                             <span>
-                              View Data ({job.projects_extracted || job.summary_json?.successfully_scraped || job.summary_json?.project_records?.length || 0})
+                              View Data ({job.projects_extracted ?? job.summary_json?.successfully_scraped ?? job.summary_json?.successful_scraped ?? 0})
                             </span>
                           </button>
                           <a

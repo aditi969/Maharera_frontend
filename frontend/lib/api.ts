@@ -14,6 +14,7 @@ import {
   StartScrapeRequest,
   StatusStat,
   TrendPoint,
+  WebsiteHealthData,
 } from "../types";
 
 function getApiBase(): string {
@@ -183,6 +184,14 @@ export async function fetchHealth(): Promise<{
   timestamp: string;
 }> {
   return request("/api/health");
+}
+
+export async function fetchWebsiteHealth(maxAgeSeconds: number = 30): Promise<WebsiteHealthData> {
+  return request<WebsiteHealthData>(`/api/health/website?max_age_seconds=${maxAgeSeconds}`);
+}
+
+export async function checkWebsiteStatusNow(): Promise<WebsiteHealthData> {
+  return request<WebsiteHealthData>("/api/health/website/check", { method: "POST" });
 }
 
 export async function fetchCaptchaHealth(runTest: boolean = true): Promise<import("../types").CaptchaHealthData> {

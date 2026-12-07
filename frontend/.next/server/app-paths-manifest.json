@@ -1,7 +1,0 @@
-{
-  "/page": "app/page.js",
-  "/projects/[reraId]/page": "app/projects/[reraId]/page.js",
-  "/captcha/page": "app/captcha/page.js",
-  "/scraper/page": "app/scraper/page.js",
-  "/data-quality/page": "app/data-quality/page.js"
-}

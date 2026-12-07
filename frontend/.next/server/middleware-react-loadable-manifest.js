@@ -1,1 +1,0 @@
-self.__REACT_LOADABLE_MANIFEST="{\"app\\\\projects\\\\[reraId]\\\\page.tsx -> ../../../components/map/SingleProjectMap\":{\"id\":\"app\\\\projects\\\\[reraId]\\\\page.tsx -> ../../../components/map/SingleProjectMap\",\"files\":[\"static/css/_app-pages-browser_components_map_SingleProjectMap_tsx.css\",\"static/chunks/_app-pages-browser_components_map_SingleProjectMap_tsx.js\"]}}"

@@ -9,6 +9,10 @@ import { FilterSelect } from "../../components/ui/FilterSelect";
 import { ErrorState } from "../../components/ui/ErrorState";
 import { fetchMapLocations, fetchDistricts, fetchStatusStats } from "../../lib/api";
 import { MapProject } from "../../types";
+import {
+  getDistrictPosition,
+  normalizeDistrictName,
+} from "../../lib/maharashtraDistricts";
 
 const FullMap = dynamic(
   () => import("../../components/map/FullMaharashtraMap"),
@@ -31,6 +35,11 @@ export default function InteractiveMapPage() {
   const [status, setStatus] = useState("");
   const [districtOptions, setDistrictOptions] = useState<{ label: string; value: string }[]>([]);
   const [statusOptions, setStatusOptions] = useState<{ label: string; value: string }[]>([]);
+  const plottedDistricts = new Set(
+    projects
+      .filter((project) => getDistrictPosition(project.district))
+      .map((project) => normalizeDistrictName(project.district))
+  ).size;
 
   useEffect(() => {
     fetchDistricts()
@@ -69,12 +78,12 @@ export default function InteractiveMapPage() {
     <div className="space-y-4 h-[calc(100vh-5rem)] flex flex-col">
       <PageHeader
         title="Interactive Project Map"
-        subtitle="Geographic visualization of valid MahaRERA project coordinates"
+        subtitle="Markers show representative district locations based on MahaRERA district labels"
         breadcrumbs={[{ label: "Home", href: "/" }, { label: "Map" }]}
         action={
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold px-2.5 py-1 bg-blue-50 text-blue-700 rounded-md border border-blue-200">
-              {projects.length} Pin{projects.length === 1 ? "" : "s"} Displayed
+              {plottedDistricts} District{plottedDistricts === 1 ? "" : "s"} Plotted
             </span>
             <button
               onClick={loadMarkers}
@@ -120,6 +129,10 @@ export default function InteractiveMapPage() {
           <div className="flex items-center gap-1.5">
             <span className="h-3 w-3 rounded-full bg-amber-600 inline-block" />
             <span>Lapsed</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="h-3 w-3 rounded-full bg-gray-500 inline-block" />
+            <span>Mixed Status</span>
           </div>
         </div>
       </div>

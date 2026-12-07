@@ -90,8 +90,8 @@ export interface MapProject {
   project_status?: string | null;
   district?: string | null;
   project_type?: string | null;
-  latitude: number;
-  longitude: number;
+  latitude?: number | null;
+  longitude?: number | null;
   promoter_details?: string | null;
 }
 
@@ -158,6 +158,15 @@ export interface ScrapeJobSummary {
   successful_scraped?: number;
   successfully_scraped?: number;
   failed_projects?: number;
+  pages_processed?: number;
+  current_page?: number;
+  total_pages_target?: number | null;
+  detected_total_pages?: number | null;
+  successful_pages_count?: number;
+  failed_pages_count?: number;
+  successful_pages?: number[];
+  failed_pages?: number[];
+  latest_warning_or_error?: string | null;
   total_saved_or_updated?: number;
   project_records?: any[];
   export_files?: Record<string, any>;
@@ -190,10 +199,43 @@ export interface ScrapeJobItem {
   filters_json?: Record<string, any> | null;
   summary_json?: ScrapeJobSummary | null;
   error_message?: string | null;
+  latest_warning_or_error?: string | null;
   started_at?: string | null;
   completed_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface WebsiteHealthCheck {
+  id: number;
+  status: "WORKING" | "NOT_WORKING" | "BLOCKED" | string;
+  http_status_code?: number | null;
+  response_time_ms?: number | null;
+  target_url: string;
+  issue_type?: string | null;
+  reason?: string | null;
+  checked_at: string;
+}
+
+export interface WebsiteHealthNotification {
+  id: number;
+  event_key: string;
+  severity: string;
+  title: string;
+  message: string;
+  website_status: string;
+  is_read: boolean;
+  incident_active: boolean;
+  created_at: string;
+}
+
+export interface WebsiteHealthData {
+  current: WebsiteHealthCheck | null;
+  last_working_at: string | null;
+  history: WebsiteHealthCheck[];
+  notifications: WebsiteHealthNotification[];
+  unread_notifications: number;
+  new_alert: WebsiteHealthNotification | null;
 }
 
 export interface ScrapeLogItem {

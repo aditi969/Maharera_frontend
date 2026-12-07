@@ -17,6 +17,12 @@
 }
 
 /* Custom subtle scrollbar */
+.scraper-panel-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #D1D5DB transparent;
+  scrollbar-gutter: stable;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
