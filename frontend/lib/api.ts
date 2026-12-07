@@ -3,6 +3,7 @@ import {
   DataQualityMetrics,
   DistrictStat,
   MapProject,
+  MapLocationsResponse,
   OverviewKPIs,
   ProjectDetail,
   ProjectListResponse,
@@ -83,13 +84,13 @@ export async function fetchMapLocations(params?: {
   district?: string;
   status?: string;
   projectType?: string;
-}): Promise<MapProject[]> {
+}): Promise<MapLocationsResponse> {
   const query = new URLSearchParams();
   if (params?.district) query.set("district", params.district);
   if (params?.status) query.set("status", params.status);
   if (params?.projectType) query.set("project_type", params.projectType);
 
-  return request<MapProject[]>(`/api/projects/locations?${query.toString()}`);
+  return request<MapLocationsResponse>(`/api/projects/locations?${query.toString()}`);
 }
 
 export async function fetchOverview(): Promise<OverviewKPIs> {

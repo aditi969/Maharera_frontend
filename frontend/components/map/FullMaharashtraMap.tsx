@@ -6,6 +6,7 @@ import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 import L from "leaflet";
 import { MapProject } from "../../types";
+import { getStatusColor } from "../../lib/status-colors";
 import {
   DistrictPosition,
   getDistrictPosition,
@@ -13,17 +14,10 @@ import {
 } from "../../lib/maharashtraDistricts";
 
 const createStatusIcon = (status: string | null | undefined) => {
-  const s = (status || "").toLowerCase();
-  let color = "#2563EB";
-  if (s === "mixed") {
-    color = "#6B7280";
-  } else if (s.includes("completed")) {
-    color = "#16A34A"; // Green (Completed)
-  } else if (s.includes("lapsed")) {
-    color = "#D97706"; // Amber (Lapsed)
-  } else if (s.includes("de-registered") || s.includes("revoked")) {
-    color = "#DC2626"; // Red (De-registered)
-  }
+  const color =
+    status?.trim().toLowerCase() === "mixed"
+      ? "#6B7280"
+      : getStatusColor(status || "unknown");
 
   const svgIcon = `
     <svg width="24" height="32" viewBox="0 0 24 32" xmlns="http://www.w3.org/2000/svg">
@@ -43,6 +37,7 @@ const createStatusIcon = (status: string | null | undefined) => {
 
 interface FullMaharashtraMapProps {
   projects: MapProject[];
+  plotIndividualProjects: boolean;
 }
 
 interface DistrictMapGroup {
@@ -52,37 +47,67 @@ interface DistrictMapGroup {
   projects: MapProject[];
 }
 
-function FitDistrictBounds({ groups }: { groups: DistrictMapGroup[] }) {
+function hasValidCoordinates(
+  project: MapProject
+): project is MapProject & { latitude: number; longitude: number } {
+  const { latitude, longitude } = project;
+  return (
+    typeof latitude === "number" &&
+    typeof longitude === "number" &&
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    latitude >= -90 &&
+    latitude <= 90 &&
+    longitude >= -180 &&
+    longitude <= 180
+  );
+}
+
+function FitMapBounds({
+  groups,
+  projects,
+  plotIndividualProjects,
+}: {
+  groups: DistrictMapGroup[];
+  projects: (MapProject & { latitude: number; longitude: number })[];
+  plotIndividualProjects: boolean;
+}) {
   const map = useMap();
 
   useEffect(() => {
-    if (groups.length === 1) {
-      map.setView(groups[0].position, 9);
-    } else if (groups.length > 1) {
+    const positions = plotIndividualProjects
+      ? projects.map((project) => [project.latitude, project.longitude] as DistrictPosition)
+      : groups.map((group) => group.position);
+
+    if (positions.length === 1) {
+      map.setView(positions[0], plotIndividualProjects ? 12 : 9);
+    } else if (positions.length > 1) {
       map.fitBounds(
-        L.latLngBounds(groups.map((group) => group.position)),
-        { padding: [28, 28], maxZoom: 8 }
+        L.latLngBounds(positions),
+        { padding: [28, 28], maxZoom: plotIndividualProjects ? 12 : 8 }
       );
     }
-  }, [groups, map]);
+  }, [groups, map, plotIndividualProjects, projects]);
 
   return null;
 }
 
 function getGroupStatus(projects: MapProject[]): string {
-  if (!projects.length) return "";
-  const category = (value?: string | null) => {
-    const status = (value || "").toLowerCase();
-    if (status.includes("completed")) return "completed";
-    if (status.includes("lapsed")) return "lapsed";
-    if (status.includes("de-registered") || status.includes("revoked")) return "revoked";
-    return "active";
-  };
-  const categories = new Set(projects.map((project) => category(project.project_status)));
-  return categories.size === 1 ? projects[0].project_status || "" : "mixed";
+  if (!projects.length) return "unknown";
+  const statuses = new Set(
+    projects.map((project) => (project.project_status || "").trim().toLowerCase() || "unknown")
+  );
+  return statuses.size === 1 ? projects[0].project_status || "unknown" : "mixed";
 }
 
-export default function FullMaharashtraMap({ projects }: FullMaharashtraMapProps) {
+export default function FullMaharashtraMap({
+  projects,
+  plotIndividualProjects,
+}: FullMaharashtraMapProps) {
+  const validProjects = useMemo(
+    () => projects.filter(hasValidCoordinates),
+    [projects]
+  );
   const districtGroups = useMemo(() => {
     const groups = new Map<string, DistrictMapGroup>();
     projects.forEach((project) => {
@@ -112,43 +137,75 @@ export default function FullMaharashtraMap({ projects }: FullMaharashtraMapProps
       scrollWheelZoom={true}
       style={{ height: "100%", width: "100%" }}
     >
-      <FitDistrictBounds groups={districtGroups} />
+      <FitMapBounds
+        groups={districtGroups}
+        projects={validProjects}
+        plotIndividualProjects={plotIndividualProjects}
+      />
       <TileLayer
         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
         url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
       />
-      {districtGroups.map((group) => (
-        <Marker
-          key={group.key}
-          position={group.position}
-          icon={createStatusIcon(getGroupStatus(group.projects))}
-        >
-          <Popup>
-            <div className="p-1 text-xs space-y-1">
-              <h4 className="font-bold text-gray-900 text-sm leading-snug">
-                {group.district} District
-              </h4>
-              <p className="text-gray-500 text-[11px]">
-                {group.projects.length} matching project{group.projects.length === 1 ? "" : "s"}
-              </p>
-              <div className="max-h-48 overflow-y-auto pt-1 space-y-1">
-                {group.projects.map((project) => (
+      {plotIndividualProjects
+        ? validProjects.map((project) => (
+            <Marker
+              key={project.rera_id}
+              position={[project.latitude, project.longitude]}
+              icon={createStatusIcon(project.project_status)}
+            >
+              <Popup>
+                <div className="p-1 text-xs space-y-1">
                   <Link
-                    key={project.rera_id}
-                    href={`/projects/${project.rera_id}`}
-                    className="block text-[11px] text-blue-700 hover:text-blue-900 hover:underline"
+                    href={`/projects/${encodeURIComponent(project.rera_id)}`}
+                    className="block font-bold text-blue-700 hover:underline text-sm"
                   >
-                    {project.project_name || project.rera_id}
-                    <span className="ml-1 text-gray-400">
-                      ({project.project_status || "Unknown"})
-                    </span>
+                    {project.project_name || "Unnamed project"}
                   </Link>
-                ))}
-              </div>
-            </div>
-          </Popup>
-        </Marker>
-      ))}
+                  <p><strong>RERA ID:</strong> {project.registration_number || project.rera_id}</p>
+                  <p><strong>District:</strong> {project.district || "Unknown"}</p>
+                  <p><strong>Taluka:</strong> {project.taluka || "Unknown"}</p>
+                  <p><strong>Status:</strong> {project.project_status || "Unknown"}</p>
+                  <p><strong>Latitude:</strong> {project.latitude.toFixed(6)}</p>
+                  <p><strong>Longitude:</strong> {project.longitude.toFixed(6)}</p>
+                  {project.date_of_registration && (
+                    <p><strong>Registered:</strong> {project.date_of_registration}</p>
+                  )}
+                </div>
+              </Popup>
+            </Marker>
+          ))
+        : districtGroups.map((group) => (
+            <Marker
+              key={group.key}
+              position={group.position}
+              icon={createStatusIcon(getGroupStatus(group.projects))}
+            >
+              <Popup>
+                <div className="p-1 text-xs space-y-1">
+                  <h4 className="font-bold text-gray-900 text-sm leading-snug">
+                    {group.district} District
+                  </h4>
+                  <p className="text-gray-500 text-[11px]">
+                    {group.projects.length} matching project{group.projects.length === 1 ? "" : "s"}
+                  </p>
+                  <div className="max-h-48 overflow-y-auto pt-1 space-y-1">
+                    {group.projects.map((project) => (
+                      <Link
+                        key={project.rera_id}
+                        href={`/projects/${encodeURIComponent(project.rera_id)}`}
+                        className="block text-[11px] text-blue-700 hover:text-blue-900 hover:underline"
+                      >
+                        {project.project_name || project.rera_id}
+                        <span className="ml-1 text-gray-400">
+                          ({project.project_status || "Unknown"})
+                        </span>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              </Popup>
+            </Marker>
+          ))}
     </MapContainer>
   );
 }

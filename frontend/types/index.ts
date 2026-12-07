@@ -87,13 +87,24 @@ export interface ProjectDetail {
 
 export interface MapProject {
   rera_id: string;
+  registration_number?: string | null;
   project_name?: string | null;
   project_status?: string | null;
   district?: string | null;
+  taluka?: string | null;
   project_type?: string | null;
+  date_of_registration?: string | null;
   latitude?: number | null;
   longitude?: number | null;
   promoter_details?: string | null;
+}
+
+export interface MapLocationsResponse {
+  projects: MapProject[];
+  total_projects: number;
+  matching_projects: number;
+  plotted_projects: number;
+  without_valid_coordinates: number;
 }
 
 export interface OverviewKPIs {
@@ -161,6 +172,8 @@ export interface ScrapeJobSummary {
   failed_projects?: number;
   pages_processed?: number;
   current_page?: number;
+  pages_visited_count?: number;
+  visited_pages?: number[];
   total_pages_target?: number | null;
   detected_total_pages?: number | null;
   successful_pages_count?: number;

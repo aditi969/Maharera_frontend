@@ -647,6 +647,23 @@ export default function ScraperControlPage() {
 
   // Extract smart summary counters from activeJob
   const summary = activeJob?.summary_json || {};
+  const activeVisitedPages = new Set<number>([
+    ...(summary.visited_pages || []),
+    ...(summary.successful_pages || []),
+    ...(summary.failed_pages || []),
+  ]);
+  const hasActivePageTelemetry =
+    typeof summary.pages_visited_count === "number" ||
+    Array.isArray(summary.visited_pages) ||
+    Array.isArray(summary.successful_pages) ||
+    Array.isArray(summary.failed_pages);
+  const activePagesVisited = summary.pages_visited_count ?? activeVisitedPages.size;
+  const activePageTarget =
+    summary.total_pages_target ??
+    summary.detected_total_pages ??
+    (activeJob?.end_page && activeJob.end_page >= activeJob.start_page
+      ? activeJob.end_page - activeJob.start_page + 1
+      : null);
   const totalDiscovered = summary.total_discovered || activeJob?.projects_found || 0;
   const newProjects = summary.new_projects ?? summary.new_projects_found ?? 0;
   const existingChecked = summary.existing_checked ?? 0;
@@ -1547,8 +1564,14 @@ export default function ScraperControlPage() {
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
                   <div className="p-2 bg-gray-50 border border-gray-200/80 rounded-lg">
-                    <span className="text-gray-500 text-[10px] uppercase font-bold block">Pages Processed</span>
-                    <span className="font-bold text-gray-800">{summary.pages_processed ?? 0}</span>
+                    <span className="text-gray-500 text-[10px] uppercase font-bold block">Pages Visited</span>
+                    <span className="font-bold text-gray-800">
+                      {hasActivePageTelemetry
+                        ? activePageTarget
+                          ? `${activePagesVisited}/${activePageTarget}`
+                          : activePagesVisited
+                        : "—"}
+                    </span>
                   </div>
                   <div className="p-2 bg-blue-50/60 border border-blue-200/70 rounded-lg">
                     <span className="text-blue-600 text-[10px] uppercase font-bold block">Current Page</span>
@@ -2008,6 +2031,27 @@ export default function ScraperControlPage() {
               ) : (
                 jobs.map((job) => {
                   const isSelected = activeJob?.job_id === job.job_id;
+                  const jobSummary = job.summary_json || {};
+                  const visitedPages = new Set<number>([
+                    ...(jobSummary.visited_pages || []),
+                    ...(jobSummary.successful_pages || []),
+                    ...(jobSummary.failed_pages || []),
+                  ]);
+                  const hasPageTelemetry =
+                    typeof jobSummary.pages_visited_count === "number" ||
+                    Array.isArray(jobSummary.visited_pages) ||
+                    Array.isArray(jobSummary.successful_pages) ||
+                    Array.isArray(jobSummary.failed_pages);
+                  const pagesVisited =
+                    jobSummary.pages_visited_count ?? visitedPages.size;
+                  const isAllPages =
+                    job.filters_json?.scrape_all_pages || !job.end_page;
+                  const pageTarget =
+                    jobSummary.total_pages_target ??
+                    jobSummary.detected_total_pages ??
+                    (!isAllPages && typeof job.end_page === "number"
+                      ? job.end_page - job.start_page + 1
+                      : null);
                   const filterDesc = job.filters_json?.search_query
                     ? `Query: ${job.filters_json.search_query}`
                     : job.filters_json?.pincode
@@ -2028,13 +2072,25 @@ export default function ScraperControlPage() {
                         {filterDesc}
                       </td>
                       <td className="py-3 px-4 text-center font-mono text-gray-600">
-                        {job.filters_json?.scrape_all_pages || !job.end_page ? (
+                        {isAllPages ? (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-purple-50 text-purple-700 border border-purple-200">
                             Pages {job.start_page}–All
                           </span>
                         ) : (
                           `Pages ${job.start_page}–${job.end_page}`
                         )}
+                        <div
+                          className="mt-1 text-[10px] text-gray-500 font-sans"
+                          title={`Visited pages: ${Array.from(visitedPages)
+                            .sort((a, b) => a - b)
+                            .join(", ") || "none recorded"}`}
+                        >
+                          {hasPageTelemetry
+                            ? pageTarget
+                              ? `${pagesVisited}/${pageTarget} pages visited`
+                              : `${pagesVisited} pages visited`
+                            : "Page visits not recorded"}
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-center">
                         <span className="font-semibold text-emerald-600">

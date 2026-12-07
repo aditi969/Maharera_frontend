@@ -1,18 +1,19 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { Filter, MapPin, RefreshCw } from "lucide-react";
+import { Filter, LoaderCircle, RefreshCw } from "lucide-react";
 
 import { PageHeader } from "../../components/layout/PageHeader";
 import { FilterSelect } from "../../components/ui/FilterSelect";
 import { ErrorState } from "../../components/ui/ErrorState";
 import { fetchMapLocations, fetchDistricts, fetchStatusStats } from "../../lib/api";
-import { MapProject } from "../../types";
+import { MapLocationsResponse } from "../../types";
 import {
   getDistrictPosition,
   normalizeDistrictName,
 } from "../../lib/maharashtraDistricts";
+import { getStatusColor } from "../../lib/status-colors";
 
 const FullMap = dynamic(
   () => import("../../components/map/FullMaharashtraMap"),
@@ -29,12 +30,21 @@ const FullMap = dynamic(
 export default function InteractiveMapPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [filtersError, setFiltersError] = useState<string | null>(null);
 
-  const [projects, setProjects] = useState<MapProject[]>([]);
+  const [mapData, setMapData] = useState<MapLocationsResponse>({
+    projects: [],
+    total_projects: 0,
+    matching_projects: 0,
+    plotted_projects: 0,
+    without_valid_coordinates: 0,
+  });
   const [district, setDistrict] = useState("");
   const [status, setStatus] = useState("");
   const [districtOptions, setDistrictOptions] = useState<{ label: string; value: string }[]>([]);
   const [statusOptions, setStatusOptions] = useState<{ label: string; value: string }[]>([]);
+  const requestId = useRef(0);
+  const projects = mapData.projects;
   const plottedDistricts = new Set(
     projects
       .filter((project) => getDistrictPosition(project.district))
@@ -42,19 +52,27 @@ export default function InteractiveMapPage() {
   ).size;
 
   useEffect(() => {
-    fetchDistricts()
-      .then((data) => {
-        setDistrictOptions(data.map((d) => ({ label: `${d.district} (${d.count})`, value: d.district })));
+    let active = true;
+    Promise.all([fetchDistricts(), fetchStatusStats()])
+      .then(([districts, statuses]) => {
+        if (!active) return;
+        setDistrictOptions(districts.map((d) => ({ label: `${d.district} (${d.count})`, value: d.district })));
+        setStatusOptions(statuses.map((s) => ({ label: `${s.status} (${s.count})`, value: s.status })));
       })
-      .catch(() => {});
-    fetchStatusStats()
-      .then((data) => {
-        setStatusOptions(data.map((s) => ({ label: `${s.status} (${s.count})`, value: s.status })));
-      })
-      .catch(() => {});
+      .catch((err: unknown) => {
+        if (active) {
+          setFiltersError(
+            err instanceof Error ? err.message : "Failed to load map filters."
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const loadMarkers = async () => {
+  const loadMarkers = useCallback(async () => {
+    const activeRequestId = ++requestId.current;
     setLoading(true);
     setError(null);
     try {
@@ -62,28 +80,51 @@ export default function InteractiveMapPage() {
         district: district || undefined,
         status: status || undefined,
       });
-      setProjects(data);
-    } catch (err: any) {
-      setError(err?.message || "Failed to load project map locations.");
+      if (requestId.current === activeRequestId) {
+        setMapData(data);
+      }
+    } catch (err: unknown) {
+      if (requestId.current === activeRequestId) {
+        setError(
+          err instanceof Error ? err.message : "Failed to load project map locations."
+        );
+      }
     } finally {
-      setLoading(false);
+      if (requestId.current === activeRequestId) {
+        setLoading(false);
+      }
     }
-  };
+  }, [district, status]);
 
   useEffect(() => {
-    loadMarkers();
-  }, [district, status]);
+    void loadMarkers();
+    return () => {
+      requestId.current += 1;
+    };
+  }, [loadMarkers]);
+
+  const pageStats = [
+    {
+      label: district ? "Total Projects in Selected District" : "Total Projects in Map Scope",
+      value: mapData.total_projects,
+    },
+    { label: "Projects Matching Selected Status", value: mapData.matching_projects },
+    { label: "Projects Successfully Plotted", value: mapData.plotted_projects },
+    { label: "Projects Without Valid Coordinates", value: mapData.without_valid_coordinates },
+  ];
 
   return (
     <div className="space-y-4 h-[calc(100vh-5rem)] flex flex-col">
       <PageHeader
         title="Interactive Project Map"
-        subtitle="Markers show representative district locations based on MahaRERA district labels"
+        subtitle="Select a district to plot individual projects from their stored coordinates"
         breadcrumbs={[{ label: "Home", href: "/" }, { label: "Map" }]}
         action={
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold px-2.5 py-1 bg-blue-50 text-blue-700 rounded-md border border-blue-200">
-              {plottedDistricts} District{plottedDistricts === 1 ? "" : "s"} Plotted
+              {district
+                ? `${mapData.plotted_projects} Project${mapData.plotted_projects === 1 ? "" : "s"} Plotted`
+                : `${plottedDistricts} District${plottedDistricts === 1 ? "" : "s"} Plotted`}
             </span>
             <button
               onClick={loadMarkers}
@@ -117,24 +158,46 @@ export default function InteractiveMapPage() {
         </div>
 
         {/* Legend */}
-        <div className="flex items-center gap-4 text-xs text-gray-600">
-          <div className="flex items-center gap-1.5">
-            <span className="h-3 w-3 rounded-full bg-blue-600 inline-block" />
-            <span>Active / Ongoing</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="h-3 w-3 rounded-full bg-emerald-600 inline-block" />
-            <span>Completed</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="h-3 w-3 rounded-full bg-amber-600 inline-block" />
-            <span>Lapsed</span>
-          </div>
+        <div className="flex items-center justify-end gap-x-4 gap-y-2 flex-wrap text-xs text-gray-600">
+          {statusOptions.map((option) => (
+            <div key={option.value} className="flex items-center gap-1.5">
+              <span
+                className="h-3 w-3 rounded-full inline-block"
+                style={{ backgroundColor: getStatusColor(option.value) }}
+              />
+              <span>{option.value}</span>
+            </div>
+          ))}
           <div className="flex items-center gap-1.5">
             <span className="h-3 w-3 rounded-full bg-gray-500 inline-block" />
             <span>Mixed Status</span>
           </div>
         </div>
+      </div>
+
+      {filtersError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+        >
+          Failed to load district and status filters: {filtersError}
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+        {pageStats.map((stat) => (
+          <div
+            key={stat.label}
+            className="bg-white rounded-lg border border-gray-200 px-3 py-2 shadow-sm"
+          >
+            <div className="text-[10px] uppercase font-semibold text-gray-500">
+              {stat.label}
+            </div>
+            <div className="mt-0.5 text-lg font-bold text-gray-900">
+              {stat.value}
+            </div>
+          </div>
+        ))}
       </div>
 
       {/* Map View Container */}
@@ -144,7 +207,40 @@ export default function InteractiveMapPage() {
             <ErrorState message={error} onRetry={loadMarkers} />
           </div>
         ) : (
-          <FullMap projects={projects} />
+          <>
+            <FullMap
+              projects={projects}
+              plotIndividualProjects={Boolean(district)}
+            />
+            {!loading && mapData.matching_projects === 0 && (
+              <div className="absolute inset-0 z-[1000] flex items-center justify-center bg-white/70 p-6 text-center">
+                <div>
+                  <p className="font-semibold text-gray-800">No projects match these filters.</p>
+                  <p className="mt-1 text-xs text-gray-500">Try another district or status.</p>
+                </div>
+              </div>
+            )}
+            {!loading && district && mapData.matching_projects > 0 && mapData.plotted_projects === 0 && (
+              <div className="absolute inset-0 z-[1000] flex items-center justify-center bg-white/70 p-6 text-center">
+                <div>
+                  <p className="font-semibold text-gray-800">No matching projects have valid coordinates.</p>
+                  <p className="mt-1 text-xs text-gray-500">
+                    {mapData.without_valid_coordinates} project(s) were excluded from plotting.
+                  </p>
+                </div>
+              </div>
+            )}
+            {loading && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="absolute right-4 top-4 z-[1000] flex items-center gap-2 rounded-md border border-blue-200 bg-white/95 px-3 py-2 text-xs text-blue-800 shadow"
+              >
+                <LoaderCircle size={14} className="animate-spin" />
+                Updating map…
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>
