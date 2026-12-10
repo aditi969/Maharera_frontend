@@ -47,12 +47,14 @@ import {
   startScrapeJob,
   cancelScrapeJob,
   retryScrapeJob,
+  resumeScrapeJob,
   previewScrapeJob,
   clearScrapeJobs,
   deleteScrapeJob,
   fetchJobScrapedData,
   fetchJobCsvContent,
   fetchProject,
+  fetchProcessedProjects,
   fetchWebsiteHealth,
   checkWebsiteStatusNow,
 } from "../../lib/api";
@@ -64,6 +66,7 @@ import {
   StartScrapeRequest,
   ScrapedProjectItem,
   JobScrapedDataResponse,
+  ProjectListResponse,
   WebsiteHealthData,
 } from "../../types";
 
@@ -210,6 +213,12 @@ export default function ScraperControlPage() {
   const [projectStatusFilter, setProjectStatusFilter] = useState<string>("ALL");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
+  const [resumingJobId, setResumingJobId] = useState<string | null>(null);
+  const [dataDistrict, setDataDistrict] = useState("");
+  const [districtDataPage, setDistrictDataPage] = useState(1);
+  const [districtProjects, setDistrictProjects] = useState<ProjectListResponse | null>(null);
+  const [districtDataLoading, setDistrictDataLoading] = useState(false);
+  const [districtDataError, setDistrictDataError] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const cancelRequestInFlight = useRef(false);
@@ -341,6 +350,35 @@ export default function ScraperControlPage() {
   useEffect(() => {
     loadJobs();
   }, []);
+
+  useEffect(() => {
+    if (!dataDistrict) {
+      setDistrictProjects(null);
+      setDistrictDataError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setDistrictDataLoading(true);
+    setDistrictDataError(null);
+    fetchProcessedProjects({ district: dataDistrict, page: districtDataPage, pageSize: 10 })
+      .then((data) => {
+        if (!cancelled) setDistrictProjects(data);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) {
+          setDistrictDataError(err.message || "Failed to load district project data.");
+          setDistrictProjects(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setDistrictDataLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [dataDistrict, districtDataPage]);
 
   useEffect(() => {
     setLiveScrapedProjects([]);
@@ -627,6 +665,25 @@ export default function ScraperControlPage() {
     }
   };
 
+  const handleResumeJob = async (jobId: string) => {
+    setResumingJobId(jobId);
+    setError(null);
+    try {
+      const newJob = await resumeScrapeJob(jobId);
+      setActiveJob(newJob);
+      setLogs([]);
+      setJobProjectsData(null);
+      setLiveScrapedProjects([]);
+      setShowLogs(true);
+      await loadJobs(newJob.job_id);
+      await loadLogs(newJob.job_id);
+    } catch (err: any) {
+      setError("Failed to resume scrape job: " + (err?.message || ""));
+    } finally {
+      setResumingJobId(null);
+    }
+  };
+
   // Compute progress percentage
   const calculateProgress = () => {
     if (!activeJob) return 0;
@@ -770,7 +827,11 @@ export default function ScraperControlPage() {
     ).length;
   }, [displayProjects]);
   const kpiScrapedOk = successfulScraped;
-  const kpiSkipped = Math.max(unchangedSkipped, liveSkippedCount);
+  const kpiSkipped = Math.max(
+    unchangedSkipped,
+    liveSkippedCount,
+    jobProjectsData?.skipped_count || 0
+  );
   const kpiSavedOrUpdated = Math.max(totalSavedOrUpdated, kpiScrapedOk);
   const kpiExistingChecked = Math.max(existingChecked, kpiSkipped + (updatedRescrapped || 0));
   const kpiNewProjects = Math.max(
@@ -1412,6 +1473,16 @@ export default function ScraperControlPage() {
                       <RotateCcw size={12} /> Retry Failed Items
                     </button>
                   )}
+                  {["CANCELLED", "FAILED"].includes(activeJob.status) && (
+                    <button
+                      onClick={() => handleResumeJob(activeJob.job_id)}
+                      disabled={resumingJobId !== null || isRunning}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition disabled:opacity-50 disabled:cursor-not-allowed"
+                      title="Continue from the first incomplete page using this job's saved checkpoint"
+                    >
+                      <Play size={12} /> {resumingJobId === activeJob.job_id ? "Resuming..." : "Resume"}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1646,7 +1717,7 @@ export default function ScraperControlPage() {
                         href={`http://127.0.0.1:8000/api/scraper/jobs/${activeJob.job_id}/export?format=csv`}
                         download
                         className="px-2 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition flex items-center gap-1 shadow-2xs"
-                        title="Download CSV for this job"
+                        title="Download this job as one flattened CSV file"
                       >
                         <Download size={11} /> CSV
                       </a>
@@ -2015,6 +2086,7 @@ export default function ScraperControlPage() {
                 <th className="py-3 px-4">District / Filter</th>
                 <th className="py-3 px-4 text-center">Page Scope</th>
                 <th className="py-3 px-4 text-center">Projects Extracted</th>
+                <th className="py-3 px-4 text-center">Projects Skipped</th>
                 <th className="py-3 px-4 text-center">Status</th>
                 <th className="py-3 px-4">Started</th>
                 <th className="py-3 px-4">Ended</th>
@@ -2024,7 +2096,7 @@ export default function ScraperControlPage() {
             <tbody className="divide-y divide-gray-100 font-sans">
               {jobs.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-gray-400">
+                  <td colSpan={9} className="py-8 text-center text-gray-400">
                     No scraping jobs recorded yet. Configure your search filters above and click &quot;Launch Scraping Job&quot;.
                   </td>
                 </tr>
@@ -2099,6 +2171,12 @@ export default function ScraperControlPage() {
                         <span className="text-[10px] text-gray-500 ml-1">projects</span>
                       </td>
                       <td className="py-3 px-4 text-center">
+                        <span className="font-semibold text-slate-700">
+                          {job.summary_json?.unchanged_skipped || 0}
+                        </span>
+                        <span className="text-[10px] text-gray-500 ml-1">projects</span>
+                      </td>
+                      <td className="py-3 px-4 text-center">
                         <Badge
                           variant={
                             job.status === "COMPLETED"
@@ -2132,6 +2210,19 @@ export default function ScraperControlPage() {
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center gap-1.5">
+                          {["CANCELLED", "FAILED"].includes(job.status) && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleResumeJob(job.job_id);
+                              }}
+                              disabled={resumingJobId !== null || isRunning}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition disabled:opacity-50 disabled:cursor-not-allowed"
+                              title="Resume from the first incomplete page"
+                            >
+                              <Play size={11} /> {resumingJobId === job.job_id ? "Resuming..." : "Resume"}
+                            </button>
+                          )}
                           {(job.status === "COMPLETED_WITH_ERRORS" || job.status === "FAILED") && (
                             <button
                               onClick={(e) => {
@@ -2172,7 +2263,7 @@ export default function ScraperControlPage() {
                             href={`http://127.0.0.1:8000/api/scraper/jobs/${job.job_id}/export?format=csv`}
                             download
                             className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition shadow-2xs"
-                            title="Download CSV dataset for this job"
+                            title="Download this job as one flattened CSV file"
                           >
                             <Download size={11} />
                             <span>CSV</span>
@@ -2199,6 +2290,128 @@ export default function ScraperControlPage() {
           </table>
         </div>
       </div>
+
+      <section className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
+        <div className="p-4 border-b border-gray-200 bg-gray-50/50 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-semibold text-gray-900 text-sm">Saved Project Data by District</h3>
+            <p className="text-xs text-gray-500">
+              Browse all projects currently stored for a district and export the complete district dataset.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="saved-data-district" className="text-xs font-medium text-gray-700">
+              District
+            </label>
+            <select
+              id="saved-data-district"
+              value={dataDistrict}
+              onChange={(e) => {
+                setDataDistrict(e.target.value);
+                setDistrictDataPage(1);
+              }}
+              className="px-3 py-2 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="">Select a district</option>
+              {MAHARASHTRA_DISTRICTS.filter((district) => district.code).map((district) => (
+                <option key={district.code} value={district.name}>{district.name}</option>
+              ))}
+            </select>
+            {dataDistrict && (
+              <>
+                <a
+                  href={`/api/projects/export/csv?district=${encodeURIComponent(dataDistrict)}`}
+                  download
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition"
+                  title={`Download all saved projects for ${dataDistrict} as one flattened CSV`}
+                >
+                  <Download size={13} />
+                  Download District CSV
+                </a>
+                <a
+                  href={`/api/projects/export/excel?district=${encodeURIComponent(dataDistrict)}`}
+                  download
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition"
+                  title={`Download all saved projects for ${dataDistrict} as Excel`}
+                >
+                  <FileSpreadsheet size={13} />
+                  Download District Excel
+                </a>
+              </>
+            )}
+          </div>
+        </div>
+
+        {dataDistrict && (
+          <>
+            <div className="px-4 py-2 border-b border-gray-100 text-xs text-gray-500 flex items-center justify-between">
+              <span>
+                {districtDataLoading
+                  ? "Loading district projects..."
+                  : districtProjects
+                  ? `${districtProjects.total.toLocaleString()} projects available in ${dataDistrict}`
+                  : districtDataError || `Project data for ${dataDistrict}`}
+              </span>
+              {districtProjects && districtProjects.total_pages > 1 && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDistrictDataPage((page) => Math.max(1, page - 1))}
+                    disabled={districtDataPage <= 1 || districtDataLoading}
+                    className="px-2 py-1 border border-gray-200 rounded disabled:opacity-40"
+                  >
+                    Previous
+                  </button>
+                  <span>Page {districtProjects.page} of {districtProjects.total_pages}</span>
+                  <button
+                    type="button"
+                    onClick={() => setDistrictDataPage((page) => Math.min(districtProjects.total_pages, page + 1))}
+                    disabled={districtDataPage >= districtProjects.total_pages || districtDataLoading}
+                    className="px-2 py-1 border border-gray-200 rounded disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {districtDataError ? (
+              <p role="alert" className="p-6 text-center text-xs text-rose-700">{districtDataError}</p>
+            ) : districtDataLoading && !districtProjects ? (
+              <p className="p-6 text-center text-xs text-gray-500">Loading saved projects...</p>
+            ) : districtProjects && districtProjects.data.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-white text-gray-500 uppercase tracking-wider font-semibold border-b border-gray-200">
+                    <tr>
+                      <th className="py-2.5 px-4">MahaRERA ID</th>
+                      <th className="py-2.5 px-4">Project</th>
+                      <th className="py-2.5 px-4">Status</th>
+                      <th className="py-2.5 px-4">Taluka / Locality</th>
+                      <th className="py-2.5 px-4">Promoter</th>
+                      <th className="py-2.5 px-4">Completion</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {districtProjects.data.map((project) => (
+                      <tr key={project.rera_id} className="hover:bg-gray-50">
+                        <td className="py-2.5 px-4 font-mono text-blue-700">{project.rera_id}</td>
+                        <td className="py-2.5 px-4 font-medium text-gray-900">{project.project_name || "—"}</td>
+                        <td className="py-2.5 px-4 text-gray-700">{project.project_status || "—"}</td>
+                        <td className="py-2.5 px-4 text-gray-700">{[project.taluka, project.locality].filter(Boolean).join(" / ") || "—"}</td>
+                        <td className="py-2.5 px-4 text-gray-700 max-w-[220px] truncate" title={project.promoter_details || ""}>{project.promoter_details || "—"}</td>
+                        <td className="py-2.5 px-4 text-gray-700">{project.project_completion_date_revised || project.project_completion_date_original || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : districtProjects && (
+              <p className="p-6 text-center text-xs text-gray-500">No saved projects found for {dataDistrict}.</p>
+            )}
+          </>
+        )}
+      </section>
 
       {/* ======================================================== */}
       {/* CSV FILE VIEWER POPUP MODAL                              */}

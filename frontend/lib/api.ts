@@ -76,6 +76,25 @@ export async function fetchProjects(params: {
   return request<ProjectListResponse>(`/api/projects?${query.toString()}`);
 }
 
+export async function fetchProcessedProjects(params: {
+  page?: number;
+  pageSize?: number;
+  search?: string;
+  district?: string;
+  status?: string;
+  projectType?: string;
+}): Promise<ProjectListResponse> {
+  const query = new URLSearchParams();
+  if (params.page) query.set("page", params.page.toString());
+  if (params.pageSize) query.set("page_size", params.pageSize.toString());
+  if (params.search) query.set("search", params.search);
+  if (params.district) query.set("district", params.district);
+  if (params.status) query.set("status", params.status);
+  if (params.projectType) query.set("project_type", params.projectType);
+
+  return request<ProjectListResponse>(`/api/projects/processed?${query.toString()}`);
+}
+
 export async function fetchProject(reraId: string): Promise<ProjectDetail> {
   return request<ProjectDetail>(`/api/projects/${encodeURIComponent(reraId)}`);
 }
@@ -151,6 +170,12 @@ export async function cancelScrapeJob(jobId: string): Promise<{ message: string;
 
 export async function retryScrapeJob(jobId: string): Promise<ScrapeJobItem> {
   return request<ScrapeJobItem>(`/api/scraper/retry/${jobId}`, {
+    method: "POST",
+  });
+}
+
+export async function resumeScrapeJob(jobId: string): Promise<ScrapeJobItem> {
+  return request<ScrapeJobItem>(`/api/scraper/resume/${jobId}`, {
     method: "POST",
   });
 }
@@ -282,7 +307,7 @@ export async function fetchJobCsvContent(jobId: string): Promise<{
   headers: string[];
   rows: string[][];
 }> {
-  const url = `${getApiBase()}/api/scraper/jobs/${encodeURIComponent(jobId)}/export?format=csv`;
+  const url = `${getApiBase()}/api/scraper/jobs/${encodeURIComponent(jobId)}/export?format=csv-projects`;
   const res = await fetch(url, { cache: "no-store" });
   if (!res.ok) {
     const errorText = await res.text();
@@ -291,7 +316,7 @@ export async function fetchJobCsvContent(jobId: string): Promise<{
 
   const disposition = res.headers.get("content-disposition") || "";
   const match = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
-  const filename = match?.[1] ? decodeURIComponent(match[1]) : `MahaRERA_${jobId}.csv`;
+  const filename = match?.[1] ? decodeURIComponent(match[1]) : `MahaRERA_${jobId}_projects.csv`;
 
   const rawText = await res.text();
   const { headers, rows } = parseCsvText(rawText);
