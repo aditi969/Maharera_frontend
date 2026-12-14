@@ -55,6 +55,8 @@ import {
   fetchJobCsvContent,
   fetchProject,
   fetchProcessedProjects,
+  fetchRawProjectFilters,
+  downloadExportFile,
   fetchWebsiteHealth,
   checkWebsiteStatusNow,
 } from "../../lib/api";
@@ -215,10 +217,21 @@ export default function ScraperControlPage() {
   const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
   const [resumingJobId, setResumingJobId] = useState<string | null>(null);
   const [dataDistrict, setDataDistrict] = useState("");
+  const [dataStatus, setDataStatus] = useState("");
+  const [rawSearch, setRawSearch] = useState("");
+  const [rawFiltersMeta, setRawFiltersMeta] = useState<{
+    total: number;
+    columns: string[];
+    districts: Array<{ district: string; count: number }>;
+    statuses: Array<{ status: string; count: number }>;
+  } | null>(null);
   const [districtDataPage, setDistrictDataPage] = useState(1);
-  const [districtProjects, setDistrictProjects] = useState<ProjectListResponse | null>(null);
+  const [districtProjects, setDistrictProjects] = useState<(ProjectListResponse & { columns?: string[]; data: Array<Record<string, any>> }) | null>(null);
   const [districtDataLoading, setDistrictDataLoading] = useState(false);
   const [districtDataError, setDistrictDataError] = useState<string | null>(null);
+  const [exportBusyKey, setExportBusyKey] = useState<string | null>(null);
+  const [exportFeedback, setExportFeedback] = useState<{ kind: "success" | "error"; message: string } | null>(null);
+  const [selectedRawProject, setSelectedRawProject] = useState<Record<string, any> | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const cancelRequestInFlight = useRef(false);
@@ -349,25 +362,28 @@ export default function ScraperControlPage() {
 
   useEffect(() => {
     loadJobs();
+    fetchRawProjectFilters()
+      .then((meta) => setRawFiltersMeta(meta))
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
-    if (!dataDistrict) {
-      setDistrictProjects(null);
-      setDistrictDataError(null);
-      return;
-    }
-
     let cancelled = false;
     setDistrictDataLoading(true);
     setDistrictDataError(null);
-    fetchProcessedProjects({ district: dataDistrict, page: districtDataPage, pageSize: 10 })
+    fetchProcessedProjects({
+      district: dataDistrict || undefined,
+      status: dataStatus || undefined,
+      search: rawSearch.trim() || undefined,
+      page: districtDataPage,
+      pageSize: 10,
+    })
       .then((data) => {
         if (!cancelled) setDistrictProjects(data);
       })
       .catch((err: Error) => {
         if (!cancelled) {
-          setDistrictDataError(err.message || "Failed to load district project data.");
+          setDistrictDataError(err.message || "Failed to load raw project data.");
           setDistrictProjects(null);
         }
       })
@@ -378,7 +394,28 @@ export default function ScraperControlPage() {
     return () => {
       cancelled = true;
     };
-  }, [dataDistrict, districtDataPage]);
+  }, [dataDistrict, dataStatus, rawSearch, districtDataPage]);
+
+  const handleDownloadExport = async (key: string, endpoint: string, fallbackFilename: string) => {
+    setExportBusyKey(key);
+    setExportFeedback(null);
+    try {
+      const res = await downloadExportFile(endpoint, fallbackFilename);
+      const countText = res.exportedCount !== null ? `${res.exportedCount.toLocaleString()} record(s)` : "dataset";
+      const colText = res.columnCount !== null ? `${res.columnCount} columns` : "56 columns";
+      setExportFeedback({
+        kind: "success",
+        message: `Downloaded ${countText} (${colText}) as ${res.filename}`,
+      });
+    } catch (err: any) {
+      setExportFeedback({
+        kind: "error",
+        message: err?.message || "Export failed.",
+      });
+    } finally {
+      setExportBusyKey(null);
+    }
+  };
 
   useEffect(() => {
     setLiveScrapedProjects([]);
@@ -1473,16 +1510,6 @@ export default function ScraperControlPage() {
                       <RotateCcw size={12} /> Retry Failed Items
                     </button>
                   )}
-                  {["CANCELLED", "FAILED"].includes(activeJob.status) && (
-                    <button
-                      onClick={() => handleResumeJob(activeJob.job_id)}
-                      disabled={resumingJobId !== null || isRunning}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition disabled:opacity-50 disabled:cursor-not-allowed"
-                      title="Continue from the first incomplete page using this job's saved checkpoint"
-                    >
-                      <Play size={12} /> {resumingJobId === activeJob.job_id ? "Resuming..." : "Resume"}
-                    </button>
-                  )}
                 </div>
               )}
             </div>
@@ -1710,33 +1737,39 @@ export default function ScraperControlPage() {
                       </button>
                     </div>
 
-                    {/* Quick Export Downloads for Active Job */}
+                    {/* Quick Export Downloads for Active Job (CSV & XLSX only) */}
                     <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] font-semibold text-gray-400 mr-1 hidden sm:inline">Extract:</span>
-                      <a
-                        href={`http://127.0.0.1:8000/api/scraper/jobs/${activeJob.job_id}/export?format=csv`}
-                        download
-                        className="px-2 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition flex items-center gap-1 shadow-2xs"
-                        title="Download this job as one flattened CSV file"
+                      <span className="text-[11px] font-semibold text-gray-400 mr-1 hidden sm:inline">Extract (56-col Raw):</span>
+                      <button
+                        type="button"
+                        disabled={exportBusyKey === `job-csv-${activeJob.job_id}`}
+                        onClick={() =>
+                          handleDownloadExport(
+                            `job-csv-${activeJob.job_id}`,
+                            `/api/scraper/jobs/${encodeURIComponent(activeJob.job_id)}/export?format=csv`,
+                            `MahaRERA_${activeJob.job_id}_raw_56col.csv`
+                          )
+                        }
+                        className="px-2 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition flex items-center gap-1 shadow-2xs disabled:opacity-50 cursor-pointer"
+                        title="Download this job's raw 56-column CSV file"
                       >
                         <Download size={11} /> CSV
-                      </a>
-                      <a
-                        href={`http://127.0.0.1:8000/api/scraper/jobs/${activeJob.job_id}/export?format=excel`}
-                        download
-                        className="px-2 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition flex items-center gap-1 shadow-2xs"
-                        title="Download Excel for this job"
+                      </button>
+                      <button
+                        type="button"
+                        disabled={exportBusyKey === `job-xlsx-${activeJob.job_id}`}
+                        onClick={() =>
+                          handleDownloadExport(
+                            `job-xlsx-${activeJob.job_id}`,
+                            `/api/scraper/jobs/${encodeURIComponent(activeJob.job_id)}/export?format=excel`,
+                            `MahaRERA_${activeJob.job_id}_raw_56col.xlsx`
+                          )
+                        }
+                        className="px-2 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition flex items-center gap-1 shadow-2xs disabled:opacity-50 cursor-pointer"
+                        title="Download this job's raw 56-column Excel (.xlsx) file"
                       >
                         <FileSpreadsheet size={11} /> Excel
-                      </a>
-                      <a
-                        href={`http://127.0.0.1:8000/api/scraper/jobs/${activeJob.job_id}/export?format=json`}
-                        download
-                        className="px-2 py-1 text-[11px] font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 rounded-md transition flex items-center gap-1 shadow-2xs"
-                        title="Download JSON for this job"
-                      >
-                        <Download size={11} /> JSON
-                      </a>
+                      </button>
                     </div>
                   </div>
 
@@ -2210,19 +2243,6 @@ export default function ScraperControlPage() {
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center gap-1.5">
-                          {["CANCELLED", "FAILED"].includes(job.status) && (
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleResumeJob(job.job_id);
-                              }}
-                              disabled={resumingJobId !== null || isRunning}
-                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition disabled:opacity-50 disabled:cursor-not-allowed"
-                              title="Resume from the first incomplete page"
-                            >
-                              <Play size={11} /> {resumingJobId === job.job_id ? "Resuming..." : "Resume"}
-                            </button>
-                          )}
                           {(job.status === "COMPLETED_WITH_ERRORS" || job.status === "FAILED") && (
                             <button
                               onClick={(e) => {
@@ -2256,18 +2276,41 @@ export default function ScraperControlPage() {
                           >
                             <Database size={11} />
                             <span>
-                              View Data ({job.projects_extracted ?? job.summary_json?.successfully_scraped ?? job.summary_json?.successful_scraped ?? 0})
+                              View Data ({job.exportable_count ?? job.projects_extracted ?? job.summary_json?.successfully_scraped ?? job.summary_json?.successful_scraped ?? 0})
                             </span>
                           </button>
-                          <a
-                            href={`http://127.0.0.1:8000/api/scraper/jobs/${job.job_id}/export?format=csv`}
-                            download
-                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition shadow-2xs"
-                            title="Download this job as one flattened CSV file"
+                          <button
+                            type="button"
+                            disabled={exportBusyKey === `row-csv-${job.job_id}`}
+                            onClick={() =>
+                              handleDownloadExport(
+                                `row-csv-${job.job_id}`,
+                                `/api/scraper/jobs/${encodeURIComponent(job.job_id)}/export?format=csv`,
+                                `MahaRERA_${job.job_id}_raw_56col.csv`
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition shadow-2xs disabled:opacity-50 cursor-pointer"
+                            title="Download 56-column raw CSV"
                           >
                             <Download size={11} />
                             <span>CSV</span>
-                          </a>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={exportBusyKey === `row-xlsx-${job.job_id}`}
+                            onClick={() =>
+                              handleDownloadExport(
+                                `row-xlsx-${job.job_id}`,
+                                `/api/scraper/jobs/${encodeURIComponent(job.job_id)}/export?format=excel`,
+                                `MahaRERA_${job.job_id}_raw_56col.xlsx`
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition shadow-2xs disabled:opacity-50 cursor-pointer"
+                            title="Download 56-column raw Excel (.xlsx)"
+                          >
+                            <FileSpreadsheet size={11} />
+                            <span>Excel</span>
+                          </button>
                           {job.status !== "RUNNING" && job.status !== "STARTING" && job.status !== "CANCELLING" && (
                             <button
                               onClick={(e) => {
@@ -2294,17 +2337,27 @@ export default function ScraperControlPage() {
       <section className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
         <div className="p-4 border-b border-gray-200 bg-gray-50/50 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="font-semibold text-gray-900 text-sm">Saved Project Data by District</h3>
+            <h3 className="font-semibold text-gray-900 text-sm">
+              Saved Raw Project Data (projects_raw &middot; 56 Columns)
+            </h3>
             <p className="text-xs text-gray-500">
-              Browse all projects currently stored for a district and export the complete district dataset.
+              Browse raw 56-column scraped records by district or status and export validated CSV or Excel (.xlsx) datasets.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor="saved-data-district" className="text-xs font-medium text-gray-700">
-              District
-            </label>
+            <input
+              type="text"
+              value={rawSearch}
+              onChange={(e) => {
+                setRawSearch(e.target.value);
+                setDistrictDataPage(1);
+              }}
+              placeholder="Search RERA ID / name..."
+              className="px-3 py-2 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 w-44"
+            />
             <select
               id="saved-data-district"
+              aria-label="District"
               value={dataDistrict}
               onChange={(e) => {
                 setDataDistrict(e.target.value);
@@ -2312,106 +2365,240 @@ export default function ScraperControlPage() {
               }}
               className="px-3 py-2 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
-              <option value="">Select a district</option>
-              {MAHARASHTRA_DISTRICTS.filter((district) => district.code).map((district) => (
-                <option key={district.code} value={district.name}>{district.name}</option>
+              <option value="">
+                All Districts{rawFiltersMeta ? ` (${rawFiltersMeta.total.toLocaleString()})` : ""}
+              </option>
+              {(rawFiltersMeta?.districts?.length
+                ? rawFiltersMeta.districts.map((d) => ({
+                    name: d.district,
+                    label: `${d.district} (${d.count})`,
+                  }))
+                : MAHARASHTRA_DISTRICTS.filter((d) => d.code).map((d) => ({
+                    name: d.name,
+                    label: d.name,
+                  }))
+              ).map((district) => (
+                <option key={district.name} value={district.name}>
+                  {district.label}
+                </option>
               ))}
             </select>
-            {dataDistrict && (
-              <>
-                <a
-                  href={`/api/projects/export/csv?district=${encodeURIComponent(dataDistrict)}`}
-                  download
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition"
-                  title={`Download all saved projects for ${dataDistrict} as one flattened CSV`}
-                >
-                  <Download size={13} />
-                  Download District CSV
-                </a>
-                <a
-                  href={`/api/projects/export/excel?district=${encodeURIComponent(dataDistrict)}`}
-                  download
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition"
-                  title={`Download all saved projects for ${dataDistrict} as Excel`}
-                >
-                  <FileSpreadsheet size={13} />
-                  Download District Excel
-                </a>
-              </>
-            )}
+            <select
+              id="saved-data-status"
+              aria-label="Status"
+              value={dataStatus}
+              onChange={(e) => {
+                setDataStatus(e.target.value);
+                setDistrictDataPage(1);
+              }}
+              className="px-3 py-2 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="">All Statuses</option>
+              {(rawFiltersMeta?.statuses || []).map((s) => (
+                <option key={s.status} value={s.status}>
+                  {s.status} ({s.count})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={exportBusyKey === "raw-csv"}
+              onClick={() => {
+                const params = new URLSearchParams();
+                if (dataDistrict) params.set("district", dataDistrict);
+                if (dataStatus) params.set("status", dataStatus);
+                if (rawSearch.trim()) params.set("search", rawSearch.trim());
+                handleDownloadExport(
+                  "raw-csv",
+                  `/api/projects/raw/export/csv?${params.toString()}`,
+                  `MahaRERA_${dataDistrict || "All_Projects"}_raw_56col.csv`
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition disabled:opacity-50 cursor-pointer"
+              title="Download filtered raw 56-column CSV"
+            >
+              <Download size={13} />
+              {exportBusyKey === "raw-csv"
+                ? "Exporting CSV..."
+                : `Download CSV${districtProjects ? ` (${districtProjects.total.toLocaleString()})` : ""}`}
+            </button>
+            <button
+              type="button"
+              disabled={exportBusyKey === "raw-xlsx"}
+              onClick={() => {
+                const params = new URLSearchParams();
+                if (dataDistrict) params.set("district", dataDistrict);
+                if (dataStatus) params.set("status", dataStatus);
+                if (rawSearch.trim()) params.set("search", rawSearch.trim());
+                handleDownloadExport(
+                  "raw-xlsx",
+                  `/api/projects/raw/export/excel?${params.toString()}`,
+                  `MahaRERA_${dataDistrict || "All_Projects"}_raw_56col.xlsx`
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition disabled:opacity-50 cursor-pointer"
+              title="Download filtered raw 56-column Excel (.xlsx)"
+            >
+              <FileSpreadsheet size={13} />
+              {exportBusyKey === "raw-xlsx"
+                ? "Exporting Excel..."
+                : `Download Excel${districtProjects ? ` (${districtProjects.total.toLocaleString()})` : ""}`}
+            </button>
           </div>
         </div>
 
-        {dataDistrict && (
-          <>
-            <div className="px-4 py-2 border-b border-gray-100 text-xs text-gray-500 flex items-center justify-between">
-              <span>
-                {districtDataLoading
-                  ? "Loading district projects..."
-                  : districtProjects
-                  ? `${districtProjects.total.toLocaleString()} projects available in ${dataDistrict}`
-                  : districtDataError || `Project data for ${dataDistrict}`}
-              </span>
-              {districtProjects && districtProjects.total_pages > 1 && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setDistrictDataPage((page) => Math.max(1, page - 1))}
-                    disabled={districtDataPage <= 1 || districtDataLoading}
-                    className="px-2 py-1 border border-gray-200 rounded disabled:opacity-40"
-                  >
-                    Previous
-                  </button>
-                  <span>Page {districtProjects.page} of {districtProjects.total_pages}</span>
-                  <button
-                    type="button"
-                    onClick={() => setDistrictDataPage((page) => Math.min(districtProjects.total_pages, page + 1))}
-                    disabled={districtDataPage >= districtProjects.total_pages || districtDataLoading}
-                    className="px-2 py-1 border border-gray-200 rounded disabled:opacity-40"
-                  >
-                    Next
-                  </button>
-                </div>
-              )}
-            </div>
+        {exportFeedback && (
+          <div
+            role={exportFeedback.kind === "error" ? "alert" : "status"}
+            className={`px-4 py-2.5 border-b text-xs flex items-center justify-between gap-2 ${
+              exportFeedback.kind === "error"
+                ? "bg-rose-50 border-rose-200 text-rose-800"
+                : "bg-emerald-50 border-emerald-200 text-emerald-800"
+            }`}
+          >
+            <span>{exportFeedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setExportFeedback(null)}
+              className="text-current opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
 
-            {districtDataError ? (
-              <p role="alert" className="p-6 text-center text-xs text-rose-700">{districtDataError}</p>
-            ) : districtDataLoading && !districtProjects ? (
-              <p className="p-6 text-center text-xs text-gray-500">Loading saved projects...</p>
-            ) : districtProjects && districtProjects.data.length > 0 ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-white text-gray-500 uppercase tracking-wider font-semibold border-b border-gray-200">
-                    <tr>
-                      <th className="py-2.5 px-4">MahaRERA ID</th>
-                      <th className="py-2.5 px-4">Project</th>
-                      <th className="py-2.5 px-4">Status</th>
-                      <th className="py-2.5 px-4">Taluka / Locality</th>
-                      <th className="py-2.5 px-4">Promoter</th>
-                      <th className="py-2.5 px-4">Completion</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {districtProjects.data.map((project) => (
-                      <tr key={project.rera_id} className="hover:bg-gray-50">
-                        <td className="py-2.5 px-4 font-mono text-blue-700">{project.rera_id}</td>
-                        <td className="py-2.5 px-4 font-medium text-gray-900">{project.project_name || "—"}</td>
-                        <td className="py-2.5 px-4 text-gray-700">{project.project_status || "—"}</td>
-                        <td className="py-2.5 px-4 text-gray-700">{[project.taluka, project.locality].filter(Boolean).join(" / ") || "—"}</td>
-                        <td className="py-2.5 px-4 text-gray-700 max-w-[220px] truncate" title={project.promoter_details || ""}>{project.promoter_details || "—"}</td>
-                        <td className="py-2.5 px-4 text-gray-700">{project.project_completion_date_revised || project.project_completion_date_original || "—"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : districtProjects && (
-              <p className="p-6 text-center text-xs text-gray-500">No saved projects found for {dataDistrict}.</p>
-            )}
-          </>
+        <div className="px-4 py-2 border-b border-gray-100 text-xs text-gray-500 flex items-center justify-between">
+          <span>
+            {districtDataLoading
+              ? "Loading raw project records..."
+              : districtProjects
+              ? `${districtProjects.total.toLocaleString()} raw project records${
+                  dataDistrict ? ` in ${dataDistrict}` : " across all districts"
+                }${dataStatus ? ` (${dataStatus})` : ""} · ${districtProjects.columns?.length || 56} columns`
+              : districtDataError || "Raw project records"}
+          </span>
+          {districtProjects && districtProjects.total_pages > 1 && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDistrictDataPage((page) => Math.max(1, page - 1))}
+                disabled={districtDataPage <= 1 || districtDataLoading}
+                className="px-2 py-1 border border-gray-200 rounded disabled:opacity-40 cursor-pointer"
+              >
+                Previous
+              </button>
+              <span>
+                Page {districtProjects.page} of {districtProjects.total_pages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setDistrictDataPage((page) => Math.min(districtProjects.total_pages, page + 1))}
+                disabled={districtDataPage >= districtProjects.total_pages || districtDataLoading}
+                className="px-2 py-1 border border-gray-200 rounded disabled:opacity-40 cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
+          )}
+        </div>
+
+        {districtDataError ? (
+          <p role="alert" className="p-6 text-center text-xs text-rose-700">{districtDataError}</p>
+        ) : districtDataLoading && !districtProjects ? (
+          <p className="p-6 text-center text-xs text-gray-500">Loading saved raw projects...</p>
+        ) : districtProjects && districtProjects.data.length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-white text-gray-500 uppercase tracking-wider font-semibold border-b border-gray-200">
+                <tr>
+                  <th className="py-2.5 px-4">MahaRERA ID</th>
+                  <th className="py-2.5 px-4">Project</th>
+                  <th className="py-2.5 px-4">District</th>
+                  <th className="py-2.5 px-4">Status</th>
+                  <th className="py-2.5 px-4">Taluka / Locality</th>
+                  <th className="py-2.5 px-4">Completion</th>
+                  <th className="py-2.5 px-4 text-right">Raw Record</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {districtProjects.data.map((project) => (
+                  <tr key={project.rera_id} className="hover:bg-gray-50">
+                    <td className="py-2.5 px-4 font-mono text-blue-700">{project.rera_id}</td>
+                    <td className="py-2.5 px-4 font-medium text-gray-900">{project.project_name || "—"}</td>
+                    <td className="py-2.5 px-4 text-gray-700">{project.district || "—"}</td>
+                    <td className="py-2.5 px-4 text-gray-700">{project.project_status || "—"}</td>
+                    <td className="py-2.5 px-4 text-gray-700">{[project.taluka, project.locality].filter(Boolean).join(" / ") || "—"}</td>
+                    <td className="py-2.5 px-4 text-gray-700">{project.project_completion_date_revised || project.project_completion_date_original || "—"}</td>
+                    <td className="py-2.5 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRawProject(project)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer"
+                      >
+                        <Eye size={11} /> 56 Cols
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="p-6 text-center text-xs text-gray-500">No saved raw projects match the selected filters.</p>
         )}
       </section>
+
+      {selectedRawProject && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-2xs p-4"
+          onClick={() => setSelectedRawProject(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-gray-200 shadow-2xl max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-gray-200 flex items-center justify-between bg-gray-50">
+              <div>
+                <h3 className="font-bold text-gray-900 text-sm">
+                  Raw 56-Column Record &middot; {selectedRawProject.rera_id}
+                </h3>
+                <p className="text-xs text-gray-500">
+                  {selectedRawProject.project_name || "—"} ({Object.keys(selectedRawProject).length} columns)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedRawProject(null)}
+                className="p-1.5 text-gray-400 hover:text-gray-700 rounded-lg hover:bg-gray-100 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-auto p-4">
+              <table className="w-full text-left text-xs border border-gray-200 rounded-lg overflow-hidden">
+                <thead className="bg-gray-50 text-gray-600 font-semibold border-b border-gray-200">
+                  <tr>
+                    <th className="py-2 px-3 w-12">#</th>
+                    <th className="py-2 px-3 w-64">Column</th>
+                    <th className="py-2 px-3">Raw Value</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {Object.entries(selectedRawProject).map(([colName, colVal], idx) => (
+                    <tr key={colName} className="align-top hover:bg-gray-50">
+                      <td className="py-2 px-3 text-gray-400 font-mono">{idx + 1}</td>
+                      <td className="py-2 px-3 font-mono font-semibold text-gray-800">{colName}</td>
+                      <td className="py-2 px-3 font-mono text-gray-700 break-all whitespace-pre-wrap">
+                        {colVal ? String(colVal) : <span className="text-gray-300 italic">empty</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ======================================================== */}
       {/* CSV FILE VIEWER POPUP MODAL                              */}
@@ -2526,13 +2713,34 @@ export default function ScraperControlPage() {
                   </button>
                 )}
 
-                <a
-                  href={`http://127.0.0.1:8000/api/scraper/jobs/${csvModalJob.job_id}/export?format=csv`}
-                  download
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition"
+                <button
+                  type="button"
+                  disabled={exportBusyKey === `modal-csv-${csvModalJob.job_id}`}
+                  onClick={() =>
+                    handleDownloadExport(
+                      `modal-csv-${csvModalJob.job_id}`,
+                      `/api/scraper/jobs/${encodeURIComponent(csvModalJob.job_id)}/export?format=csv`,
+                      `MahaRERA_${csvModalJob.job_id}_raw_56col.csv`
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition disabled:opacity-50 cursor-pointer"
                 >
                   <Download size={12} /> Download CSV
-                </a>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportBusyKey === `modal-xlsx-${csvModalJob.job_id}`}
+                  onClick={() =>
+                    handleDownloadExport(
+                      `modal-xlsx-${csvModalJob.job_id}`,
+                      `/api/scraper/jobs/${encodeURIComponent(csvModalJob.job_id)}/export?format=excel`,
+                      `MahaRERA_${csvModalJob.job_id}_raw_56col.xlsx`
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition disabled:opacity-50 cursor-pointer"
+                >
+                  <FileSpreadsheet size={12} /> Download Excel
+                </button>
               </div>
             </div>
 

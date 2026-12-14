@@ -83,7 +83,7 @@ export async function fetchProcessedProjects(params: {
   district?: string;
   status?: string;
   projectType?: string;
-}): Promise<ProjectListResponse> {
+}): Promise<ProjectListResponse & { columns?: string[]; data: Array<Record<string, any>> }> {
   const query = new URLSearchParams();
   if (params.page) query.set("page", params.page.toString());
   if (params.pageSize) query.set("page_size", params.pageSize.toString());
@@ -92,7 +92,70 @@ export async function fetchProcessedProjects(params: {
   if (params.status) query.set("status", params.status);
   if (params.projectType) query.set("project_type", params.projectType);
 
-  return request<ProjectListResponse>(`/api/projects/processed?${query.toString()}`);
+  return request<ProjectListResponse & { columns?: string[]; data: Array<Record<string, any>> }>(
+    `/api/projects/raw?${query.toString()}`
+  );
+}
+
+export async function fetchRawProjectFilters(): Promise<{
+  total: number;
+  columns: string[];
+  districts: Array<{ district: string; count: number }>;
+  statuses: Array<{ status: string; count: number }>;
+}> {
+  return request("/api/projects/raw/filters");
+}
+
+export async function downloadExportFile(
+  endpoint: string,
+  fallbackFilename: string
+): Promise<{ filename: string; exportedCount: number | null; columnCount: number | null }> {
+  const url = endpoint.startsWith("http") ? endpoint : `${getApiBase()}${endpoint}`;
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    let message = `Export failed (${res.status} ${res.statusText})`;
+    try {
+      const rawText = await res.text();
+      if (rawText) {
+        try {
+          const parsed = JSON.parse(rawText);
+          message = parsed?.detail ? String(parsed.detail) : rawText;
+        } catch {
+          message = rawText;
+        }
+      }
+    } catch {
+      // keep default message
+    }
+    throw new Error(message);
+  }
+
+  const disposition = res.headers.get("content-disposition") || "";
+  const match = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+  const filename = match?.[1] ? decodeURIComponent(match[1]) : fallbackFilename;
+  const countHeader = res.headers.get("x-exported-count");
+  const colHeader = res.headers.get("x-column-count");
+  const exportedCount = countHeader !== null ? Number(countHeader) : null;
+  const columnCount = colHeader !== null ? Number(colHeader) : null;
+
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+
+  return {
+    filename,
+    exportedCount: Number.isFinite(exportedCount) ? exportedCount : null,
+    columnCount: Number.isFinite(columnCount) ? columnCount : null,
+  };
 }
 
 export async function fetchProject(reraId: string): Promise<ProjectDetail> {
@@ -109,7 +172,35 @@ export async function fetchMapLocations(params?: {
   if (params?.status) query.set("status", params.status);
   if (params?.projectType) query.set("project_type", params.projectType);
 
-  return request<MapLocationsResponse>(`/api/projects/locations?${query.toString()}`);
+  const raw = await request<MapLocationsResponse | MapProject[]>(
+    `/api/projects/locations?${query.toString()}`
+  );
+
+  if (Array.isArray(raw)) {
+    const plotted = raw.filter(
+      (p) =>
+        typeof p.latitude === "number" &&
+        Number.isFinite(p.latitude) &&
+        typeof p.longitude === "number" &&
+        Number.isFinite(p.longitude)
+    ).length;
+    return {
+      projects: raw,
+      total_projects: raw.length,
+      matching_projects: raw.length,
+      plotted_projects: plotted,
+      without_valid_coordinates: raw.length - plotted,
+    };
+  }
+
+  const projects = Array.isArray(raw?.projects) ? raw.projects : [];
+  return {
+    projects,
+    total_projects: raw?.total_projects ?? projects.length,
+    matching_projects: raw?.matching_projects ?? projects.length,
+    plotted_projects: raw?.plotted_projects ?? projects.length,
+    without_valid_coordinates: raw?.without_valid_coordinates ?? 0,
+  };
 }
 
 export async function fetchOverview(): Promise<OverviewKPIs> {
@@ -128,12 +219,34 @@ export async function fetchProjectTypes(): Promise<ProjectTypeStat[]> {
   return request<ProjectTypeStat[]>("/api/analytics/project-types");
 }
 
-export async function fetchRegistrationTrend(): Promise<TrendPoint[]> {
-  return request<TrendPoint[]>("/api/analytics/registration-trend");
+export async function fetchRegistrationTrend(params?: {
+  district?: string;
+  status?: string;
+  granularity?: "month" | "year";
+}): Promise<TrendPoint[]> {
+  const query = new URLSearchParams();
+  if (params?.district) query.set("district", params.district);
+  if (params?.status) query.set("status", params.status);
+  if (params?.granularity) query.set("granularity", params.granularity);
+  const qs = query.toString();
+  return request<TrendPoint[]>(`/api/analytics/registration-trend${qs ? `?${qs}` : ""}`);
 }
 
 export async function fetchCompletionTrend(): Promise<CompletionPoint[]> {
   return request<CompletionPoint[]>("/api/analytics/completion-trend");
+}
+
+export interface DistrictScrapeTimeStat {
+  district: string;
+  total_seconds: number;
+  total_minutes: number;
+  jobs_count: number;
+  projects_extracted: number;
+  avg_seconds_per_project: number | null;
+}
+
+export async function fetchDistrictScrapeTime(): Promise<DistrictScrapeTimeStat[]> {
+  return request<DistrictScrapeTimeStat[]>("/api/analytics/district-scrape-time");
 }
 
 export async function fetchDataQuality(): Promise<DataQualityMetrics> {
@@ -307,7 +420,7 @@ export async function fetchJobCsvContent(jobId: string): Promise<{
   headers: string[];
   rows: string[][];
 }> {
-  const url = `${getApiBase()}/api/scraper/jobs/${encodeURIComponent(jobId)}/export?format=csv-projects`;
+  const url = `${getApiBase()}/api/scraper/jobs/${encodeURIComponent(jobId)}/export?format=csv`;
   const res = await fetch(url, { cache: "no-store" });
   if (!res.ok) {
     const errorText = await res.text();

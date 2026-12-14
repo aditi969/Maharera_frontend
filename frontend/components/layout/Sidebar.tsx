@@ -11,7 +11,6 @@ import {
   Terminal,
   ScanEye,
   ShieldCheck,
-  Activity,
   Layers,
 } from "lucide-react";
 
@@ -23,7 +22,6 @@ const NAV_ITEMS = [
   { label: "Scraper Control", href: "/scraper", icon: Terminal },
   { label: "CAPTCHA Health", href: "/captcha", icon: ScanEye },
   { label: "Data Quality", href: "/data-quality", icon: ShieldCheck },
-  { label: "System Status", href: "/system", icon: Activity },
 ];
 
 export const Sidebar: React.FC = () => {

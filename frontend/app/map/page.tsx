@@ -44,7 +44,7 @@ export default function InteractiveMapPage() {
   const [districtOptions, setDistrictOptions] = useState<{ label: string; value: string }[]>([]);
   const [statusOptions, setStatusOptions] = useState<{ label: string; value: string }[]>([]);
   const requestId = useRef(0);
-  const projects = mapData.projects;
+  const projects = Array.isArray(mapData?.projects) ? mapData.projects : [];
   const plottedDistricts = new Set(
     projects
       .filter((project) => getDistrictPosition(project.district))

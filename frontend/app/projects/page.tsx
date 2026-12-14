@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowUpDown, RotateCcw, Building2, Download, FileSpreadsheet } from "lucide-react";
+import { ArrowUpDown, RotateCcw, Building2 } from "lucide-react";
 
 import { PageHeader } from "../../components/layout/PageHeader";
 import { SearchInput } from "../../components/ui/SearchInput";
@@ -131,42 +131,16 @@ export default function ProjectExplorerPage() {
           />
         </div>
 
-        <div className="flex items-center gap-2">
-          {/* CSV and Excel exports flatten nested fields into one row per project */}
-          <a
-            href={`http://127.0.0.1:8000/api/projects/export/csv?${new URLSearchParams({
-              ...(district ? { district } : {}),
-              ...(status ? { status } : {}),
-              ...(search ? { search } : {}),
-            }).toString()}`}
-            download
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition"
-            title="Download all filtered projects as one flattened CSV file"
-          >
-            <Download size={13} /> Export CSV
-          </a>
-          <a
-            href={`http://127.0.0.1:8000/api/projects/export/excel?${new URLSearchParams({
-              ...(district ? { district } : {}),
-              ...(status ? { status } : {}),
-              ...(search ? { search } : {}),
-            }).toString()}`}
-            download
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition"
-            title="Export filtered records from processed scraper files"
-          >
-            <FileSpreadsheet size={13} /> Export Excel
-          </a>
-
-          {(search || district || status) && (
+        {(search || district || status) && (
+          <div className="flex items-center gap-2">
             <button
               onClick={clearFilters}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 rounded-lg transition"
             >
               <RotateCcw size={13} /> Reset
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Main Table Card */}

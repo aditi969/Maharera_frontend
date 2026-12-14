@@ -207,6 +207,7 @@ export interface ScrapeJobItem {
   projects_found: number;
   projects_extracted: number;
   projects_failed: number;
+  exportable_count?: number | null;
   current_page?: number;
   certificates_extracted?: number;
   certificates_failed?: number;

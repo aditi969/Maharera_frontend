@@ -173,12 +173,6 @@ export default function OverviewPage() {
               <h2 className="text-sm font-bold text-gray-900">District Distribution</h2>
               <p className="text-xs text-gray-400">Total registered projects by district</p>
             </div>
-            <Link
-              href="/analytics"
-              className="text-xs text-blue-600 hover:text-blue-700 font-medium inline-flex items-center gap-1"
-            >
-              Analytics <ArrowRight size={12} />
-            </Link>
           </div>
           {loading ? (
             <div className="h-64 flex items-center justify-center">
