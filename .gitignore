@@ -1,34 +1,35 @@
+# Dependencies
+node_modules/
 
-# Frontend dependencies
-/frontend/node_modules/
+# Next.js generated files
+.next/
+out/
+build/
+dist/
 
-/frontend/.next/
-/frontend/out/
-/frontend/build/
-/frontend/dist/
-/frontend/coverage/
+# Environment files and secrets
+.env
+.env.*
+!.env.example
 
-/frontend/*.tsbuildinfo
+# Python virtual environments
+env/
+venv/
+.venv/
 
-# Cache
-/frontend/.cache/
-/frontend/.turbo/
+# Python cache
+__pycache__/
+*.py[cod]
 
-# Environment variables
-/frontend/.env
-/frontend/.env.*
-!/frontend/.env.example
+# TypeScript / build cache
+*.tsbuildinfo
 
-# Logs
-/frontend/*.log
-/frontend/npm-debug.log*
-/frontend/yarn-debug.log*
-/frontend/pnpm-debug.log*
+# Logs and temporary files
+*.log
+coverage/
 
-# OS files
+# OS and editor files
 .DS_Store
 Thumbs.db
-
-# IDE
 .vscode/
 .idea/
